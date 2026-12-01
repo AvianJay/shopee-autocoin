@@ -531,7 +531,7 @@ class Bot(
             if (r.coin.claimable) {
                 if ("成功" in r.claimed) {
                     sleep(1000)  // 上一次的成功提示還在，按鈕還沒換掉
-                } else if (claim(r, setOf(key, card?.key.orEmpty()), card?.maxCoins)) {
+                } else if (claim(r, setOf(key, card?.key.orEmpty()), card?.maxCoins, visitClaims + 1)) {
                     visitClaims++
                 }
                 continue
@@ -547,7 +547,7 @@ class Bot(
                 continue
             }
             oddState = 0L
-            status("直播間｜本房已領 ${store.roomClaims(key)} 次｜${key.take(12)}")
+            status(liveCoinStatus(key, visitClaims))
             var nap = secs - Jitter.int(1, 6)  // 不要每次都剛好提前 2 秒醒
             for (state in r.rains.values) countdown(state)?.let { nap = minOf(nap, it - 2) }  // 紅包雨快開始時要醒著
             sleep(nap.coerceIn(1, STATUS_REFRESH_SECONDS) * 1000L)
@@ -555,7 +555,10 @@ class Bot(
     }
 
     /** 按「直播間蝦幣」的領取，確認有成功。 */
-    private fun claim(r: Room, roomKeys: Set<String>, maxCoins: Double?): Boolean {
+    private fun liveCoinStatus(key: String, visitClaims: Int): String =
+        "直播間｜本輪 $visitClaims 次 共 ${store.roomClaims(key)} 次｜${key.take(12)}"
+
+    private fun claim(r: Room, roomKeys: Set<String>, maxCoins: Double?, visitClaims: Int): Boolean {
         val key = r.key
         val before = r.coin.coin ?: 0.0
         phone.clearToast()
@@ -596,7 +599,7 @@ class Bot(
         day.coinTotal = round2(day.coinTotal + amount)
         store.save()
         val roomClaims = store.roomClaims(key)
-        status("直播間｜本房已領 $roomClaims 次｜${key.take(12)}")
+        status(liveCoinStatus(key, visitClaims))
         AppLog.i("✔ 直播間蝦幣 +%.2f｜%s 第 %d 次｜今天 %d 次，共 %.2f".format(amount, key, roomClaims, day.coinClaims, day.coinTotal))
         pendingAmount(phone.snapshot())?.let { store.observePending(it, "live") }
         // 成功提示出來時按鈕常常還停在「領取」；等它換掉再走，免得又按一次

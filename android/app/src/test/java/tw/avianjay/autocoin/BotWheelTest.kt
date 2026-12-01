@@ -66,7 +66,7 @@ class BotWheelTest {
         assertEquals(1, saved.coinClaims)
         assertEquals(0.35, saved.coinTotal, 0.001)
         assertEquals(1, Store(app).roomClaims("主播"))
-        assertTrue(statuses.contains("直播間｜本房已領 1 次｜主播"))
+        assertTrue(statuses.contains("直播間｜本輪 1 次 共 1 次｜主播"))
     }
 
     @Test
@@ -103,6 +103,9 @@ class BotWheelTest {
         assertEquals(listOf("card", "coin", "coin", "coin"), phone.taps)
         assertEquals(3, store.day.coinClaims)
         assertTrue(statuses.contains("等待退出直播間"))
+        assertTrue(statuses.contains("直播間｜本輪 1 次 共 2 次｜主播"))
+        assertTrue(statuses.contains("直播間｜本輪 2 次 共 3 次｜主播"))
+        assertTrue(statuses.contains("直播間｜本輪 3 次 共 4 次｜主播"))
     }
 
     @Test
