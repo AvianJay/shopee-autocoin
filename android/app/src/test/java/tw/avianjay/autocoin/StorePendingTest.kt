@@ -83,6 +83,20 @@ class StorePendingTest {
     }
 
     @Test
+    fun roomVisitCountSurvivesStoreRestartUntilRoomIsLeft() {
+        assertEquals(0, store.beginOrResumeRoomVisit("主播"))
+        assertEquals(1, store.recordRoomVisitClaim("主播"))
+        assertEquals(2, store.recordRoomVisitClaim("主播"))
+
+        val restarted = Store(RuntimeEnvironment.getApplication())
+        assertEquals(2, restarted.beginOrResumeRoomVisit("主播"))
+        assertEquals(2, restarted.roomVisitClaims("主播"))
+
+        restarted.endRoomVisit()
+        assertEquals(0, Store(RuntimeEnvironment.getApplication()).beginOrResumeRoomVisit("主播"))
+    }
+
+    @Test
     fun firstPendingObservationIsOnlyBaseline() {
         store.observePending(12.34)
 

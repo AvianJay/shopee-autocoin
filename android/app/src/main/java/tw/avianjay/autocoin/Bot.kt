@@ -423,8 +423,11 @@ class Bot(
         if (scr == Screen.ROOM) {
             readRoom(s).close?.let {
                 phone.tap(it)
+                store.endRoomVisit()
                 sleep(2500)
             }
+        } else {
+            store.endRoomVisit()
         }
     }
 
@@ -451,6 +454,7 @@ class Bot(
             if (key.isEmpty()) {
                 AppLog.d("進房：${r.key}｜直播間蝦幣 ${r.coin.coin} ${r.coin.state.ifEmpty { "-" }}｜轉盤 '${r.wheel}'｜紅包雨 ${r.rains.ifEmpty { "-" }}")
                 key = r.key
+                visitClaims = store.beginOrResumeRoomVisit(key)
                 val roomKeys = setOf(key, card?.key.orEmpty()).filter { it.isNotEmpty() }.toSet()
                 var roomStateChanged = false
                 for (roomKey in roomKeys) {
@@ -531,8 +535,8 @@ class Bot(
             if (r.coin.claimable) {
                 if ("成功" in r.claimed) {
                     sleep(1000)  // 上一次的成功提示還在，按鈕還沒換掉
-                } else if (claim(r, setOf(key, card?.key.orEmpty()), card?.maxCoins, visitClaims + 1)) {
-                    visitClaims++
+                } else if (claim(r, setOf(key, card?.key.orEmpty()), card?.maxCoins)) {
+                    visitClaims = store.roomVisitClaims(key)
                 }
                 continue
             }
@@ -558,7 +562,7 @@ class Bot(
     private fun liveCoinStatus(key: String, visitClaims: Int): String =
         "直播間｜本輪 $visitClaims 次 共 ${store.roomClaims(key)} 次｜${key.take(12)}"
 
-    private fun claim(r: Room, roomKeys: Set<String>, maxCoins: Double?, visitClaims: Int): Boolean {
+    private fun claim(r: Room, roomKeys: Set<String>, maxCoins: Double?): Boolean {
         val key = r.key
         val before = r.coin.coin ?: 0.0
         phone.clearToast()
@@ -595,11 +599,12 @@ class Bot(
         val room = day.room(key)
         room.coins = round2(room.coins + amount)
         store.recordRoomClaim(roomKeys, maxCoins)
+        val currentVisitClaims = store.recordRoomVisitClaim(key)
         day.coinClaims++
         day.coinTotal = round2(day.coinTotal + amount)
         store.save()
         val roomClaims = store.roomClaims(key)
-        status(liveCoinStatus(key, visitClaims))
+        status(liveCoinStatus(key, currentVisitClaims))
         AppLog.i("✔ 直播間蝦幣 +%.2f｜%s 第 %d 次｜今天 %d 次，共 %.2f".format(amount, key, roomClaims, day.coinClaims, day.coinTotal))
         pendingAmount(phone.snapshot())?.let { store.observePending(it, "live") }
         // 成功提示出來時按鈕常常還停在「領取」；等它換掉再走，免得又按一次

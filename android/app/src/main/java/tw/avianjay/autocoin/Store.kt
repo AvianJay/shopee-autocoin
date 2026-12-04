@@ -244,6 +244,51 @@ class Store(ctx: Context) {
     }
 
     @Synchronized
+    fun beginOrResumeRoomVisit(key: String): Int {
+        if (key.isEmpty()) return 0
+        val activeKey = roomRecordPrefs.getString("activeVisitKey", "")
+        if (activeKey != key) {
+            roomRecordPrefs.edit()
+                .putString("activeVisitKey", key)
+                .putInt("activeVisitClaims", 0)
+                .apply()
+            return 0
+        }
+        return roomRecordPrefs.getInt("activeVisitClaims", 0)
+    }
+
+    @Synchronized
+    fun roomVisitClaims(key: String): Int =
+        if (key.isNotEmpty() && roomRecordPrefs.getString("activeVisitKey", "") == key) {
+            roomRecordPrefs.getInt("activeVisitClaims", 0)
+        } else {
+            0
+        }
+
+    @Synchronized
+    fun recordRoomVisitClaim(key: String): Int {
+        if (key.isEmpty()) return 0
+        val claims = if (roomRecordPrefs.getString("activeVisitKey", "") == key) {
+            roomRecordPrefs.getInt("activeVisitClaims", 0) + 1
+        } else {
+            1
+        }
+        roomRecordPrefs.edit()
+            .putString("activeVisitKey", key)
+            .putInt("activeVisitClaims", claims)
+            .apply()
+        return claims
+    }
+
+    @Synchronized
+    fun endRoomVisit() {
+        roomRecordPrefs.edit()
+            .remove("activeVisitKey")
+            .remove("activeVisitClaims")
+            .apply()
+    }
+
+    @Synchronized
     fun recordRoomClaim(keys: Set<String>, maxCoins: Double?) {
         ensureRoomRecordDate()
         val validKeys = keys.filter { it.isNotEmpty() }.toSet()
