@@ -1,6 +1,7 @@
 package tw.avianjay.autocoin
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlin.math.roundToInt
 import org.json.JSONObject
 import java.time.LocalDate
@@ -10,7 +11,8 @@ import java.time.LocalTime
 internal fun roomRecordDate(now: LocalDateTime): String =
     (if (now.toLocalTime() < LocalTime.of(3, 0)) now.toLocalDate().minusDays(1) else now.toLocalDate()).toString()
 
-internal data class RoomCoinRecord(var maxCoins: Double?, var claims: Int)
+/** claims 用於本波獎勵的等待時間，totalClaims 是本房當日累計。 */
+internal data class RoomCoinRecord(var maxCoins: Double?, var claims: Int, var totalClaims: Int = claims)
 
 /** 使用者可以調的設定。 */
 class Settings(ctx: Context) {
@@ -161,7 +163,8 @@ class Store(ctx: Context) {
                     val maxCoins = if (record.has("maxCoins") && !record.isNull("maxCoins")) {
                         normalizeMaxCoins(record.optDouble("maxCoins"))
                     } else null
-                    put(key, RoomCoinRecord(maxCoins, record.optInt("claims")))
+                    val claims = record.optInt("claims")
+                    put(key, RoomCoinRecord(maxCoins, claims, record.optInt("totalClaims", claims)))
                 }
             }
         } catch (e: Exception) {
@@ -195,17 +198,21 @@ class Store(ctx: Context) {
         if (roomRecordsDate != date) {
             roomRecords.clear()
             roomRecordsDate = date
-            saveRoomRecords()
+            saveRoomRecords(editor = clearRoomVisit(roomRecordPrefs.edit()))
         }
     }
 
-    private fun saveRoomRecords(records: Map<String, RoomCoinRecord> = roomRecords) {
-        roomRecordPrefs.edit()
+    private fun saveRoomRecords(
+        records: Map<String, RoomCoinRecord> = roomRecords,
+        editor: SharedPreferences.Editor = roomRecordPrefs.edit(),
+    ) {
+        editor
             .putString("date", roomRecordsDate)
             .putString("records", JSONObject().apply {
                 for ((key, record) in records) put(key, JSONObject().apply {
                     record.maxCoins?.let { put("maxCoins", it) }
                     put("claims", record.claims)
+                    put("totalClaims", record.totalClaims)
                 })
             }.toString())
             .apply()
@@ -244,7 +251,14 @@ class Store(ctx: Context) {
     }
 
     @Synchronized
+    fun roomTotalClaims(key: String): Int {
+        ensureRoomRecordDate()
+        return roomRecords[key]?.totalClaims ?: 0
+    }
+
+    @Synchronized
     fun beginOrResumeRoomVisit(key: String): Int {
+        ensureRoomRecordDate()
         if (key.isEmpty()) return 0
         val activeKey = roomRecordPrefs.getString("activeVisitKey", "")
         if (activeKey != key) {
@@ -258,46 +272,42 @@ class Store(ctx: Context) {
     }
 
     @Synchronized
-    fun roomVisitClaims(key: String): Int =
+    fun roomVisitClaims(key: String): Int {
+        ensureRoomRecordDate()
+        return storedRoomVisitClaims(key)
+    }
+
+    private fun storedRoomVisitClaims(key: String): Int =
         if (key.isNotEmpty() && roomRecordPrefs.getString("activeVisitKey", "") == key) {
             roomRecordPrefs.getInt("activeVisitClaims", 0)
         } else {
             0
         }
 
-    @Synchronized
-    fun recordRoomVisitClaim(key: String): Int {
-        if (key.isEmpty()) return 0
-        val claims = if (roomRecordPrefs.getString("activeVisitKey", "") == key) {
-            roomRecordPrefs.getInt("activeVisitClaims", 0) + 1
-        } else {
-            1
-        }
-        roomRecordPrefs.edit()
-            .putString("activeVisitKey", key)
-            .putInt("activeVisitClaims", claims)
-            .apply()
-        return claims
-    }
+    private fun clearRoomVisit(editor: SharedPreferences.Editor) =
+        editor.remove("activeVisitKey").remove("activeVisitClaims")
 
     @Synchronized
     fun endRoomVisit() {
-        roomRecordPrefs.edit()
-            .remove("activeVisitKey")
-            .remove("activeVisitClaims")
-            .apply()
+        if (roomRecordPrefs.contains("activeVisitKey")) clearRoomVisit(roomRecordPrefs.edit()).apply()
     }
 
     @Synchronized
-    fun recordRoomClaim(keys: Set<String>, maxCoins: Double?) {
+    fun recordRoomClaim(keys: Set<String>, maxCoins: Double?, visitKey: String = "") {
         ensureRoomRecordDate()
         val validKeys = keys.filter { it.isNotEmpty() }.toSet()
         for (key in validKeys) {
             updateRoomMax(key, maxCoins)
             val record = roomRecords.getOrPut(key) { RoomCoinRecord(null, 0) }
             record.claims++
+            record.totalClaims++
         }
-        saveRoomRecords()
+        val editor = roomRecordPrefs.edit()
+        if (visitKey in validKeys) {
+            editor.putString("activeVisitKey", visitKey)
+                .putInt("activeVisitClaims", storedRoomVisitClaims(visitKey) + 1)
+        }
+        saveRoomRecords(editor = editor)
     }
 
     private fun load(): Day {

@@ -98,13 +98,14 @@ class BotWheelTest {
         val store = runBot(phone, statuses = statuses) {
             day.wheelDone = true
             repeat(3) { recordRoomClaim(setOf("卡片主播"), 0.6) }
-            recordRoomClaim(setOf("主播"), 0.6)
+            recordRoomClaim(setOf("主播"), 0.6, visitKey = "主播")
         }
 
         assertEquals(listOf("card", "coin", "coin", "coin"), phone.taps)
         assertEquals(3, store.day.coinClaims)
         assertTrue(statuses.contains("等待退出直播間"))
         assertEquals(3, Store(app).roomVisitClaims("主播"))
+        assertTrue(statuses.contains("直播間｜本輪 0 次 共 1 次｜主播"))
         assertTrue(statuses.contains("直播間｜本輪 1 次 共 2 次｜主播"))
         assertTrue(statuses.contains("直播間｜本輪 2 次 共 3 次｜主播"))
         assertTrue(statuses.contains("直播間｜本輪 3 次 共 4 次｜主播"))

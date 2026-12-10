@@ -36,8 +36,14 @@ class StorePendingTest {
         assertEquals(1, Store(RuntimeEnvironment.getApplication()).roomClaims("主播"))
         assertTrue(store.observeRoomMax("主播", 5.5))
         assertEquals(0, store.roomClaims("主播"))
+        assertEquals(1, store.roomTotalClaims("主播"))
         assertEquals(1.25, store.day.coinTotal, 0.001)
         assertFalse(store.observeRoomMax("主播", 5.5))
+
+        store.recordRoomClaim(setOf("主播"), 5.5)
+        val restored = Store(RuntimeEnvironment.getApplication())
+        assertEquals(1, restored.roomClaims("主播"))
+        assertEquals(2, restored.roomTotalClaims("主播"))
     }
 
     @Test
@@ -66,6 +72,7 @@ class StorePendingTest {
         val upgraded = Store(app)
         assertEquals(3, upgraded.day.coinClaims)
         assertEquals(3, upgraded.roomClaims("主播"))
+        assertEquals(3, upgraded.roomTotalClaims("主播"))
         upgraded.save()
         assertEquals(3, Store(app).roomClaims("主播"))
     }
@@ -85,8 +92,7 @@ class StorePendingTest {
     @Test
     fun roomVisitCountSurvivesStoreRestartUntilRoomIsLeft() {
         assertEquals(0, store.beginOrResumeRoomVisit("主播"))
-        assertEquals(1, store.recordRoomVisitClaim("主播"))
-        assertEquals(2, store.recordRoomVisitClaim("主播"))
+        repeat(2) { store.recordRoomClaim(setOf("主播"), null, visitKey = "主播") }
 
         val restarted = Store(RuntimeEnvironment.getApplication())
         assertEquals(2, restarted.beginOrResumeRoomVisit("主播"))
@@ -94,6 +100,22 @@ class StorePendingTest {
 
         restarted.endRoomVisit()
         assertEquals(0, Store(RuntimeEnvironment.getApplication()).beginOrResumeRoomVisit("主播"))
+        assertEquals(2, restarted.roomTotalClaims("主播"))
+    }
+
+    @Test
+    fun roomVisitAndRoomTotalBothResetOnRoomRecordRollover() {
+        val app = RuntimeEnvironment.getApplication()
+        store.recordRoomClaim(setOf("主播"), 0.6, visitKey = "主播")
+        app.getSharedPreferences("room_coin_records", android.content.Context.MODE_PRIVATE)
+            .edit().putString("date", "2000-01-01").commit()
+
+        val restored = Store(app)
+        assertEquals(0, restored.beginOrResumeRoomVisit("主播"))
+        assertEquals(0, restored.roomTotalClaims("主播"))
+        restored.recordRoomClaim(setOf("主播"), 0.6, visitKey = "主播")
+        assertEquals(1, restored.roomVisitClaims("主播"))
+        assertEquals(1, restored.roomTotalClaims("主播"))
     }
 
     @Test
