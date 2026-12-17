@@ -90,6 +90,26 @@ class StorePendingTest {
     }
 
     @Test
+    fun pendingBalanceSurvivesLoadingStateFromPreviousDay() {
+        val app = RuntimeEnvironment.getApplication()
+        val previousDay = JSONObject()
+            .put("date", LocalDate.now().minusDays(1).toString())
+            .put("coinClaims", 4)
+            .put("pending", 7.25)
+            .put("pendingBaselineSet", true)
+            .put("pendingBaseline", 5.0)
+        app.getSharedPreferences("state", android.content.Context.MODE_PRIVATE).edit()
+            .putString("day", previousDay.toString()).commit()
+
+        val next = Store(app).day
+
+        assertEquals(7.25, next.pending, 0.001)
+        assertEquals(7.25, next.pendingLastObserved, 0.001)
+        assertFalse(next.pendingBaselineSet)
+        assertEquals(0, next.coinClaims)
+    }
+
+    @Test
     fun roomVisitCountSurvivesStoreRestartUntilRoomIsLeft() {
         assertEquals(0, store.beginOrResumeRoomVisit("主播"))
         repeat(2) { store.recordRoomClaim(setOf("主播"), null, visitKey = "主播") }

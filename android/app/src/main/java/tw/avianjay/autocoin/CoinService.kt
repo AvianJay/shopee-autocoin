@@ -25,12 +25,13 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 無障礙服務：讀蝦皮的畫面、用手勢點座標（跟 MacroDroid 按座標一樣），
- * 並在畫面最下方放一條小狀態列（點它可以開始／停止，執行中會讓螢幕保持亮著）。
+ * 並在畫面最下方放一條小狀態列（點它可以開始／停止，連點三次會停止並隱藏）。
  */
 class CoinService : AccessibilityService(), Phone {
 
     companion object {
         private const val STOPPED = "蝦幣 ■ 已停止"
+        private const val BADGE_TRIPLE_TAP_WINDOW_MS = 600L
 
         @Volatile
         var instance: CoinService? = null
@@ -50,6 +51,8 @@ class CoinService : AccessibilityService(), Phone {
 
     private var badge: TextView? = null
     private var badgeParams: WindowManager.LayoutParams? = null
+    private var badgeTapCount = 0
+    private var lastBadgeTapAt = 0L
 
     val running get() = worker != null && !stopRequested
     val stopping get() = worker != null && stopRequested
@@ -217,7 +220,29 @@ class CoinService : AccessibilityService(), Phone {
             setPadding(24, 6, 24, 6)
             maxLines = 1
             text = STOPPED
-            setOnClickListener { if (running || countingDown) stopBot() else startBot() }
+            setOnClickListener {
+                val now = SystemClock.elapsedRealtime()
+                badgeTapCount = if (
+                    badgeTapCount > 0 && now - lastBadgeTapAt <= BADGE_TRIPLE_TAP_WINDOW_MS
+                ) {
+                    badgeTapCount + 1
+                } else {
+                    1
+                }
+                lastBadgeTapAt = now
+
+                if (badgeTapCount >= 3) {
+                    badgeTapCount = 0
+                    lastBadgeTapAt = 0L
+                    Settings(this@CoinService).badgeVisible = false
+                    stopBot()
+                    setBadgeVisible(false)
+                } else if (running || countingDown) {
+                    stopBot()
+                } else {
+                    startBotWithCountdown()
+                }
+            }
         }
         // 放在最下面的手勢導覽列上，蝦皮的按鈕都不會在那裡，bot 也不會點到
         val params = WindowManager.LayoutParams(

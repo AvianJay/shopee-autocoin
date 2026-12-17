@@ -2,16 +2,40 @@ package tw.avianjay.autocoin
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Spannable
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+
+internal fun consoleTextWithClaimHighlights(lines: List<String>): SpannableStringBuilder {
+    val text = SpannableStringBuilder()
+    lines.forEachIndexed { index, line ->
+        if (index > 0) text.append("\n")
+        val lineStart = text.length
+        text.append(line)
+        val levelMarker = line.indexOf(" I ")
+        val messageStart = levelMarker + 3
+        if (levelMarker >= 0 && line.startsWith("領取結果：成功", messageStart)) {
+            text.setSpan(
+                ForegroundColorSpan(Color.rgb(0, 145, 0)),
+                lineStart + levelMarker + 1,
+                lineStart + line.length,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+    return text
+}
 
 /** 主畫面：開無障礙設定、開始／停止、自動提領開關、今天的統計和紀錄。 */
 class MainActivity : Activity() {
@@ -137,6 +161,6 @@ class MainActivity : Activity() {
         badgeVisibility.text = if (Settings(this).badgeVisible) "隱藏懸浮球" else "顯示懸浮球"
         summary.text = Store(this).summary().replace("｜", "\n")
         version.text = "版本：${BuildConfig.BUILD_TIME}\nCommit：${BuildConfig.BUILD_COMMIT}"
-        logView.text = AppLog.recent(150).asReversed().joinToString("\n")
+        logView.text = consoleTextWithClaimHighlights(AppLog.recent(150).asReversed())
     }
 }

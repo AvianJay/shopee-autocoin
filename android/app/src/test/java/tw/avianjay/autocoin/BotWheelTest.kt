@@ -67,7 +67,52 @@ class BotWheelTest {
         assertEquals(0.35, saved.coinTotal, 0.001)
         assertEquals(1, Store(app).roomClaims("主播"))
         assertEquals(1, Store(app).beginOrResumeRoomVisit("主播"))
-        assertTrue(statuses.contains("直播間｜本輪 1 次 共 1 次｜主播"))
+        val clickingStatus = statuses.indexOf("直播間｜正在點擊領取｜主播")
+        val confirmingStatus = statuses.indexOf("直播間｜正在確認領取｜主播")
+        val completedStatus = statuses.indexOf("直播間｜本輪 1 次 共 1 次｜主播")
+        assertTrue(clickingStatus >= 0)
+        assertTrue(confirmingStatus > clickingStatus)
+        assertTrue(completedStatus > confirmingStatus)
+        assertTrue(AppLog.recent().any { "領取結果：成功 +0.35（確認方式：成功提示）" in it })
+    }
+
+    @Test
+    fun resumedRoomVisitIsReportedInTheConsole() {
+        runBot(RoomPhone(), setup = {
+            day.wheelDone = true
+            recordRoomClaim(setOf("主播"), 0.6, visitKey = "主播")
+        })
+
+        assertTrue(AppLog.recent().any { "進房計數：恢復 主播 的本輪次數 1" in it })
+    }
+
+    @Test
+    fun changedMaximumLogsRoomAndResetClaimPenaltyDuringScan() {
+        runBot(RoomPhone(startOnList = true, cardName = "X變更主播"), setup = {
+            day.wheelDone = true
+            repeat(2) { recordRoomClaim(setOf("X變更主播"), 0.4) }
+        })
+
+        assertTrue(
+            AppLog.recent().any {
+                "領取懲罰次數歸零：X變更主播（最高 X 0.40 → 0.60；本波已領 2 次 → 0 次）" in it
+            },
+        )
+    }
+
+    @Test
+    fun officialEditorRoomUsesFixedClaimAmountAndMaximum() {
+        val officialName = "蝦小編的店(官方)"
+        val phone = RoomPhone(startOnList = true, cardName = officialName, cardMaxCoins = 0.1)
+        val store = runBot(phone) { day.wheelDone = true }
+
+        assertEquals(listOf("card", "coin"), phone.taps)
+        assertEquals(0.3, store.day.coinTotal, 0.001)
+        assertEquals(0.3, store.day.room("主播").coins, 0.001)
+        assertEquals(1.8, store.roomMaxCoins(officialName) ?: 0.0, 0.001)
+        assertEquals(1.8, store.roomMaxCoins("主播") ?: 0.0, 0.001)
+        assertTrue(AppLog.recent().any { "估算最高 1.80（每次 0.30）" in it })
+        assertTrue(AppLog.recent().any { "領取結果：成功 +0.30" in it })
     }
 
     @Test
@@ -109,6 +154,10 @@ class BotWheelTest {
         assertTrue(statuses.contains("直播間｜本輪 1 次 共 2 次｜主播"))
         assertTrue(statuses.contains("直播間｜本輪 2 次 共 3 次｜主播"))
         assertTrue(statuses.contains("直播間｜本輪 3 次 共 4 次｜主播"))
+        val console = AppLog.recent()
+        assertTrue(console.any { "掃描摘要：" in it && "1 間直播" in it })
+        assertTrue(console.any { "選房依據：蝦幣效率最高" in it && "主播" in it })
+        assertTrue(console.any { "進房計數：主播 開始新一輪，從 0 次計算" in it })
     }
 
     @Test
@@ -129,6 +178,7 @@ class BotWheelTest {
     ): Store {
         app.getSharedPreferences("room_coin_records", android.content.Context.MODE_PRIVATE)
             .edit().clear().commit()
+        AppLog.init(app)
         val store = Store(app)
         store.day.lastPanel = Long.MAX_VALUE
         store.observePending(0.0)
@@ -145,6 +195,7 @@ class BotWheelTest {
         private val chat: String = "",
         private val wheelToast: String = "",
         private val cardName: String = "主播",
+        private val cardMaxCoins: Double = 0.6,
         private val stopAfterFirstClaim: Boolean = true,
         private val riskAfterThirdClaim: Boolean = false,
     ) : Phone {
@@ -162,7 +213,7 @@ class BotWheelTest {
                 Screen.EXPLORE -> listOf(
                     node(0, "live_card_cover_0", end = 4, y = 200, height = 400),
                     node(1, "", "抽獎"),
-                    node(2, "", "最多 0.6"),
+                    node(2, "", "最多 $cardMaxCoins"),
                     node(3, "", cardName, y = 500),
                 )
                 Screen.ROOM -> {

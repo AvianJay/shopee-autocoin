@@ -40,6 +40,21 @@ class BotRoomRotationTest {
         )
     }
 
+    @Test
+    fun officialEditorRoomUsesModeledMaximumInsteadOfCardMaximum() {
+        val official = card("蝦小編的店(官方)", 0.1)
+
+        val selected = bestCoinRoom(
+            listOf(official),
+            claimsFor = { 0 },
+            minCoins = 0.5,
+            initialWaitMinutes = 6.0,
+            switchSeconds = 25,
+        )
+
+        assertSame(official, selected)
+    }
+
     private fun card(key: String, maxCoins: Double) = Card(
         rid = key,
         center = Pt(0, 0),

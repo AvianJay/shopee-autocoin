@@ -1,12 +1,13 @@
 name: Nightly
 
-# 每次 push 到 main、每天台灣時間 02:00、或手動觸發，都會重新建 APK，
+# 每月 1 日台灣時間 00:00，或手動觸發時重新建 APK，push到main
 # 然後「更新同一個」nightly release（不會每次多一包）。
 on:
   push:
     branches: [main]
   schedule:
-    - cron: "0 18 * * *" # UTC 18:00 = 台灣 02:00
+    # UTC 月末 16:00 = 台灣次月 1 日 00:00；28-31 日涵蓋每種月份長度。
+    - cron: "0 16 28-31 * *"
   workflow_dispatch:
 
 # 同時間只跑一個，避免兩個 job 搶著改同一個 release
@@ -18,8 +19,25 @@ permissions:
   contents: write
 
 jobs:
+  schedule-check:
+    name: Check monthly schedule
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Check Taiwan date
+        id: check
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" != "schedule" ] || [ "$(TZ=Asia/Taipei date +%d)" = "01" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   android:
     name: Build signed release APK
+    needs: schedule-check
+    if: needs.schedule-check.outputs.should_build == 'true'
     # 釘住 runner 版本：ubuntu-latest 在 2026-10-19 會換成 Ubuntu 26，
     # 夜間建置不該因為 image 換版而默默壞掉。
     runs-on: ubuntu-24.04

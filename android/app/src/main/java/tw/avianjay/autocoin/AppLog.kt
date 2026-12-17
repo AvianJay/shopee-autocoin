@@ -1,7 +1,6 @@
 package tw.avianjay.autocoin
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.AtomicFile
 import android.util.Log
 import org.json.JSONObject
@@ -15,11 +14,14 @@ import java.time.format.DateTimeFormatter
 
 internal data class ConsoleLogEntry(val date: LocalDate, val line: String)
 
-internal fun shouldClearConsole(lastClearDate: LocalDate?, now: LocalDateTime): Boolean {
-    if (lastClearDate == null) return now.toLocalTime() >= LocalTime.of(3, 0)
+internal fun retainConsoleEntries(
+    entries: List<ConsoleLogEntry>,
+    now: LocalDateTime,
+): List<ConsoleLogEntry> {
     val today = now.toLocalDate()
-    return lastClearDate.isBefore(today.minusDays(1)) ||
-        (lastClearDate.isBefore(today) && now.toLocalTime() >= LocalTime.of(3, 0))
+    val retentionDay = if (now.toLocalTime() < LocalTime.of(3, 0)) today.minusDays(1) else today
+    val firstAllowedDate = retentionDay.minusDays(2)
+    return entries.filter { !it.date.isBefore(firstAllowedDate) && !it.date.isAfter(today) }
 }
 
 internal fun renderConsoleLines(entries: List<ConsoleLogEntry>, limit: Int): List<String> {
@@ -36,23 +38,19 @@ internal fun renderConsoleLines(entries: List<ConsoleLogEntry>, limit: Int): Lis
     return rendered
 }
 
-/** App 內的紀錄：console 保留最近兩個日期，診斷紀錄另寫入檔案。 */
+/** App 內的紀錄：console 保留最近三個 03:00 日界線日期，診斷紀錄另寫入檔案。 */
 object AppLog {
     private const val TAG = "autocoin"
-    private const val CONSOLE_PREFS = "console"
-    private const val LAST_CLEAR_DATE = "last_clear_date"
     private val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val lines = ArrayDeque<ConsoleLogEntry>()
     private var file: File? = null
     private var consoleFile: File? = null
-    private var consolePrefs: SharedPreferences? = null
     private var loadedConsolePath: String? = null
 
     @Synchronized
     fun init(ctx: Context) {
         file = File(ctx.filesDir, "autocoin.log")
         consoleFile = File(ctx.filesDir, "autocoin-console.log")
-        consolePrefs = ctx.getSharedPreferences(CONSOLE_PREFS, Context.MODE_PRIVATE)
         prepareConsole(LocalDateTime.now())
     }
 
@@ -89,7 +87,6 @@ object AppLog {
 
     private fun prepareConsole(now: LocalDateTime) {
         val target = consoleFile ?: return
-        val prefs = consolePrefs ?: return
         var needsRewrite = false
         if (loadedConsolePath != target.absolutePath) {
             lines.clear()
@@ -119,34 +116,7 @@ object AppLog {
             loadedConsolePath = target.absolutePath
         }
 
-        val today = now.toLocalDate()
-        val lastClearDate = prefs.getString(LAST_CLEAR_DATE, null)?.let {
-            try {
-                LocalDate.parse(it)
-            } catch (e: Exception) {
-                Log.w(TAG, "console 清除日期格式錯誤", e)
-                null
-            }
-        }
-        if (shouldClearConsole(lastClearDate, now)) {
-            lines.clear()
-            try {
-                target.writeText("")
-            } catch (e: Exception) {
-                Log.e(TAG, "清除 console 紀錄失敗", e)
-            }
-            prefs.edit().putString(LAST_CLEAR_DATE, today.toString()).apply()
-            return
-        }
-        if (lastClearDate == null) {
-            val initialClearDate = if (now.toLocalTime() >= LocalTime.of(3, 0)) today else today.minusDays(1)
-            prefs.edit().putString(LAST_CLEAR_DATE, initialClearDate.toString()).apply()
-        }
-
-        val firstAllowedDate = today.minusDays(1)
-        val retained = lines.filter {
-            !it.date.isBefore(firstAllowedDate) && !it.date.isAfter(today)
-        }
+        val retained = retainConsoleEntries(lines.toList(), now)
         if (retained.size != lines.size) {
             lines.clear()
             lines.addAll(retained)

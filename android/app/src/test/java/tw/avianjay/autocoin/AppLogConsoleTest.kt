@@ -1,12 +1,10 @@
 package tw.avianjay.autocoin
 
-import android.content.Context
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,13 +16,21 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class AppLogConsoleTest {
     @Test
-    fun consoleClearsAtThreeAndCatchesUpAfterMissedClear() {
-        val yesterday = LocalDate.of(2026, 11, 24)
+    fun consoleRetainsThreeDaysAcrossThreeAmBoundary() {
+        val entries = (1..4).map { day ->
+            ConsoleLogEntry(LocalDate.of(2027, 1, day), "day $day")
+        }
 
-        assertFalse(shouldClearConsole(yesterday, LocalDateTime.of(2026, 11, 25, 2, 59)))
-        assertTrue(shouldClearConsole(yesterday, LocalDateTime.of(2026, 11, 25, 3, 0)))
-        assertTrue(shouldClearConsole(yesterday.minusDays(1), LocalDateTime.of(2026, 11, 25, 1, 0)))
-        assertFalse(shouldClearConsole(LocalDate.of(2026, 11, 25), LocalDateTime.of(2026, 11, 25, 15, 0)))
+        assertEquals(
+            listOf(1, 2, 3, 4),
+            retainConsoleEntries(entries, LocalDateTime.of(2027, 1, 4, 0, 1))
+                .map { it.date.dayOfMonth },
+        )
+        assertEquals(
+            listOf(2, 3, 4),
+            retainConsoleEntries(entries, LocalDateTime.of(2027, 1, 4, 3, 1))
+                .map { it.date.dayOfMonth },
+        )
     }
 
     @Test
@@ -45,8 +51,6 @@ class AppLogConsoleTest {
     fun truncatedConsoleEntryDoesNotEraseHistoryOrBreakLaterAppends() {
         val app = RuntimeEnvironment.getApplication()
         val today = LocalDate.now().toString()
-        app.getSharedPreferences("console", Context.MODE_PRIVATE).edit()
-            .putString("last_clear_date", today).commit()
         val valid = JSONObject().put("date", today).put("line", "previous entry")
         val file = File(app.filesDir, "autocoin-console.log")
         file.writeText(valid.toString() + "\n{\"date\":")
