@@ -1,10 +1,9 @@
 package tw.avianjay.autocoin
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.pm.ApplicationInfo
-import android.content.pm.ResolveInfo
+import android.content.IntentFilter
 import android.os.Looper
 import android.os.PowerManager
 import android.view.View
@@ -45,16 +44,12 @@ class CoinServiceStopTest {
     fun setUp() {
         service = Robolectric.buildService(CoinService::class.java).create().get()
         Settings(service).badgeVisible = true
-        shadowOf(service.getSystemService(PowerManager::class.java)).setIsInteractive(true)
-
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(SHOPEE)
-        val activity = ActivityInfo().apply {
-            packageName = SHOPEE
-            name = "$SHOPEE.MainActivity"
-            applicationInfo = ApplicationInfo().apply { packageName = SHOPEE }
-        }
-        shadowOf(service.packageManager).addResolveInfoForIntent(launcher, ResolveInfo().apply {
-            activityInfo = activity
+        shadowOf(service.getSystemService(PowerManager::class.java)).turnScreenOn(true)
+        val launcher = ComponentName(SHOPEE, "$SHOPEE.MainActivity")
+        val packages = shadowOf(service.packageManager)
+        packages.addActivityIfNotPresent(launcher)
+        packages.addIntentFilterForActivity(launcher, IntentFilter(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
         })
         assertNotNull(service.packageManager.getLaunchIntentForPackage(SHOPEE))
     }
@@ -306,6 +301,39 @@ class CoinServiceStopTest {
         shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue(shadowOf(service as AccessibilityService).gesturesDispatched.isEmpty())
+        assertEquals("已停止", service.statusText)
+    }
+
+    @Test
+    fun rejectedGestureStopsBeforeAnyFollowupAction() {
+        setForeground(SHOPEE, "tab_bar_button_video_and_live")
+        val shadow = shadowOf(service as AccessibilityService)
+        shadow.setCanDispatchGestures(false)
+        service.startBot()
+        val thread = waitForQueuedAction("tap")
+        shadowOf(Looper.getMainLooper()).idle()
+        thread.join(5000)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(thread.isAlive)
+        assertTrue(shadow.gesturesDispatched.isEmpty())
+        assertTrue(shadow.globalActionsPerformed.isEmpty())
+        assertTrue(AppLog.recent().any { "手勢未完成" in it })
+    }
+
+    @Test
+    fun cancelledGestureDoesNotTriggerASecondTap() {
+        setForeground(SHOPEE, "tab_bar_button_video_and_live")
+        val shadow = shadowOf(service as AccessibilityService)
+        service.startBot()
+        val thread = waitForQueuedAction("tap")
+        shadowOf(Looper.getMainLooper()).idle()
+        val sent = shadow.gesturesDispatched.single()
+        sent.callback().onCancelled(sent.description())
+        thread.join(5000)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(thread.isAlive)
+        assertEquals(1, shadow.gesturesDispatched.size)
+        assertTrue(shadow.globalActionsPerformed.isEmpty())
         assertEquals("已停止", service.statusText)
     }
 

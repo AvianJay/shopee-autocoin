@@ -312,7 +312,7 @@ class CoinService : AccessibilityService(), Phone {
             }
             action()
         }
-        main.post(task)
+        if (!main.post(task)) throw InterruptedException()
         try {
             return task.get()
         } catch (e: InterruptedException) {
@@ -358,20 +358,29 @@ class CoinService : AccessibilityService(), Phone {
 
     private fun gesture(path: Path, ms: Long) {
         val done = CountDownLatch(1)
+        var completed = false
         val stroke = GestureDescription.StrokeDescription(path, 0, ms)
         val ok = botAction {
             dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
-                override fun onCompleted(g: GestureDescription?) = done.countDown()
+                override fun onCompleted(g: GestureDescription?) {
+                    completed = true
+                    done.countDown()
+                }
                 override fun onCancelled(g: GestureDescription?) = done.countDown()
             }, main)
         }
-        if (ok) done.await(ms + 2000, TimeUnit.MILLISECONDS)
+        // 手勢被其他觸控取消、送出失敗或回覆逾時，都不能視為已成功並接著操作下一格。
+        if (!ok || !done.await(ms + 2000, TimeUnit.MILLISECONDS) || !completed) {
+            throw StopBot("手勢未完成，請確認畫面後重新開始")
+        }
         Thread.sleep(Jitter.ms(80, 0.6))
         checkActive()
     }
 
     override fun back() {
-        botAction { performGlobalAction(GLOBAL_ACTION_BACK) }
+        if (!botAction { performGlobalAction(GLOBAL_ACTION_BACK) }) {
+            throw StopBot("無法返回，請確認畫面後重新開始")
+        }
         Thread.sleep(Jitter.ms(100, 0.6))
         checkActive()
     }

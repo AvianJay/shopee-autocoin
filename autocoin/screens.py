@@ -1,19 +1,24 @@
 """判斷目前在哪個畫面，以及解析直播間、「看更多」列表的內容。"""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
 
 from .ui import PKG, Node, Snapshot
 
-_TIME = re.compile(r"(\d+):(\d{2})")
+_TIME = re.compile(r"(\d{1,7}):([0-5]\d)")
 _NUM = re.compile(r"\d+(?:\.\d+)?")
 
 
 def num(text: str) -> float | None:
     m = _NUM.search(text or "")
-    return float(m.group()) if m else None
+    if m:
+        value = float(m.group())
+        if math.isfinite(value):
+            return value
+    return None
 
 
 def inside(point: tuple[int, int], bounds: tuple[int, int, int, int]) -> bool:
@@ -26,15 +31,17 @@ def number_near(s: Snapshot, anchor: Node, below: bool) -> float | None:
     """找 anchor 正上方或正下方最近的純數字文字（面板上的金額都是這樣排的）。"""
     ax1, ay1, ax2, ay2 = anchor.bounds
     best = None
-    for n in s.nodes:
-        if not re.fullmatch(r"\d+(?:\.\d+)?", n.text):
+    for n in s.labels:
+        if not _NUM.fullmatch(n.text):
             continue
         x1, y1, x2, y2 = n.bounds
         if x2 < ax1 - 200 or x1 > ax2 + 200:
             continue
         gap = (y1 - ay2) if below else (ay1 - y2)
         if -20 <= gap <= 150 and (best is None or gap < best[0]):
-            best = (gap, float(n.text))
+            amount = num(n.text)
+            if amount is not None:
+                best = (gap, amount)
     return best[1] if best else None
 
 
@@ -129,6 +136,10 @@ class Room:
     @property
     def key(self) -> str:
         return self.anchor or self.title
+
+    @property
+    def claim_succeeded(self) -> bool:
+        return "成功" in self.claimed and not any(x in self.claimed for x in ("未成功", "不成功", "失敗", "未能成功"))
 
 
 def read_room(s: Snapshot) -> Room:

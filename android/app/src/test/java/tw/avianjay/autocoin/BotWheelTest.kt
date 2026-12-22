@@ -57,6 +57,20 @@ class BotWheelTest {
     }
 
     @Test
+    fun hundredthConfirmedClaimEndsTheVisitWithoutWaitingForASecondTap() {
+        val phone = RoomPhone(stopAfterFirstClaim = false)
+        val store = runBot(phone) {
+            day.coinClaims = 99
+            day.wheelDone = true
+            day.watchDone = true
+            day.finalPanel = true
+        }
+        assertEquals(listOf("coin"), phone.taps)
+        assertTrue(store.day.coinLimitHit)
+        assertEquals(100, Store(app).day.coinClaims)
+    }
+
+    @Test
     fun successfulClaimSurvivesStoppingBeforeTheBalanceRead() {
         val phone = RoomPhone()
         val statuses = mutableListOf<String>()
@@ -204,7 +218,9 @@ class BotWheelTest {
         store.setup()
         Bot(phone, store, Settings(app)) { status ->
             statuses?.add(status)
-            if (status == "沒有合適的直播間，稍後再找") throw InterruptedException()
+            if (status == "沒有合適的直播間，稍後再找" || status == "今天領完了，明天再來") {
+                throw InterruptedException()
+            }
         }.run()
         return store
     }
