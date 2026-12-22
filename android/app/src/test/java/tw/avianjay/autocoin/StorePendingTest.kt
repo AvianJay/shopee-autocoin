@@ -48,6 +48,22 @@ class StorePendingTest {
     }
 
     @Test
+    fun scanningManyRoomsPersistsAllRecordsAndOnlyResetsChangedMaxima() {
+        val rooms = (1..100).associate { "主播$it" to 1.2 }
+        assertTrue(store.observeRoomMaxes(rooms).isEmpty())
+        store.recordRoomClaim(setOf("主播1", "主播2"), 1.2, visitKey = "主播1")
+        val update = rooms + mapOf("主播1" to 0.6, "主播2" to null, "主播3" to 1.201, "主播4" to Double.NaN)
+        assertEquals(listOf(RoomMaxChange("主播1", 1.2, 0.6, 1)), store.observeRoomMaxes(update))
+        assertTrue(store.observeRoomMaxes(update).isEmpty())
+        val restored = Store(RuntimeEnvironment.getApplication())
+        assertEquals(0, restored.roomClaims("主播1"))
+        assertEquals(1, restored.roomTotalClaims("主播1"))
+        assertEquals(1, restored.roomVisitClaims("主播1"))
+        assertEquals(1, restored.roomClaims("主播2"))
+        for (i in 2..100) assertEquals(1.2, restored.roomMaxCoins("主播$i")!!, 0.001)
+    }
+
+    @Test
     fun firstKnownMaximumKeepsEarlierRoomClaims() {
         val app = RuntimeEnvironment.getApplication()
         store.recordRoomClaim(setOf("主播"), null)

@@ -14,6 +14,7 @@ internal fun roomRecordDate(now: LocalDateTime): String =
 
 /** claims 用於本波獎勵的等待時間，totalClaims 是本房當日累計。 */
 internal data class RoomCoinRecord(var maxCoins: Double?, var claims: Int, var totalClaims: Int = claims)
+internal data class RoomMaxChange(val key: String, val before: Double, val after: Double, val previousClaims: Int)
 
 /** 使用者可以調的設定。 */
 class Settings(ctx: Context) {
@@ -258,15 +259,15 @@ class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime
         if (roomRecordsDate != date) {
             roomRecords.clear()
             roomRecordsDate = date
-            saveRoomRecords(editor = clearRoomVisit(roomRecordPrefs.edit()))
+            saveRoomRecords { clearRoomVisit(this) }
         }
     }
 
     private fun saveRoomRecords(
         records: Map<String, RoomCoinRecord> = roomRecords,
-        editor: SharedPreferences.Editor = roomRecordPrefs.edit(),
+        updateVisit: SharedPreferences.Editor.() -> Unit = {},
     ) {
-        editor
+        roomRecordPrefs.edit()
             .putString("date", roomRecordsDate)
             .putString("records", JSONObject().apply {
                 for ((key, record) in records) put(key, JSONObject().apply {
@@ -275,13 +276,14 @@ class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime
                     put("totalClaims", record.totalClaims)
                 })
             }.toString())
+            .apply(updateVisit)
             .apply()
     }
 
     private fun normalizeMaxCoins(value: Double): Double = roundStoreDiff(0.0, value)
 
     private fun updateRoomMax(key: String, value: Double?): Boolean {
-        if (key.isEmpty() || value == null) return false
+        if (key.isBlank() || value == null || !value.isFinite() || value < 0.0) return false
         val maxCoins = normalizeMaxCoins(value)
         val record = roomRecords[key]
         if (record == null) {
@@ -294,15 +296,28 @@ class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime
         return true
     }
 
-    /** 更新卡片上限。已有上限且數值改變時，重置該房次數並回傳 true。 */
+    /** 同一次掃描只序列化、寫入一次。首次取得上限不重置既有次數。 */
     @Synchronized
-    fun observeRoomMax(key: String, maxCoins: Double?): Boolean {
+    internal fun observeRoomMaxes(maxima: Map<String, Double?>): List<RoomMaxChange> {
         ensureRoomRecordDate()
-        val previouslyKnown = roomRecords[key]?.maxCoins != null
-        val changed = updateRoomMax(key, maxCoins)
-        if (changed) saveRoomRecords()
-        return previouslyKnown && changed
+        var dirty = false
+        val resets = mutableListOf<RoomMaxChange>()
+        for ((key, value) in maxima) {
+            val previous = roomRecords[key]
+            val before = previous?.maxCoins
+            val count = previous?.claims ?: 0
+            if (!updateRoomMax(key, value)) continue
+            dirty = true
+            if (before != null) {
+                resets.add(RoomMaxChange(key, before, checkNotNull(previous.maxCoins), count))
+            }
+        }
+        if (dirty) saveRoomRecords()
+        return resets
     }
+
+    fun observeRoomMax(key: String, maxCoins: Double?) =
+        observeRoomMaxes(mapOf(key to maxCoins)).isNotEmpty()
 
     @Synchronized
     fun roomMaxCoins(key: String): Double? {
@@ -367,19 +382,19 @@ class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime
     @Synchronized
     fun recordRoomClaim(keys: Set<String>, maxCoins: Double?, visitKey: String = "") {
         ensureRoomRecordDate()
-        val validKeys = keys.filter { it.isNotEmpty() }.toSet()
-        for (key in validKeys) {
+        for (key in keys) {
+            if (key.isBlank()) continue
             updateRoomMax(key, maxCoins)
             val record = roomRecords.getOrPut(key) { RoomCoinRecord(null, 0) }
             record.claims++
             record.totalClaims++
         }
-        val editor = roomRecordPrefs.edit()
-        if (visitKey in validKeys) {
-            editor.putString("activeVisitKey", visitKey)
-                .putInt("activeVisitClaims", storedRoomVisitClaims(visitKey) + 1)
+        saveRoomRecords {
+            if (visitKey.isNotBlank() && visitKey in keys) {
+                putString("activeVisitKey", visitKey)
+                putInt("activeVisitClaims", storedRoomVisitClaims(visitKey) + 1)
+            }
         }
-        saveRoomRecords(editor = editor)
     }
 
     /** 換日時自動重來。 */

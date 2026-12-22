@@ -102,6 +102,16 @@ class BotWheelTest {
     }
 
     @Test
+    fun percentSignsInRoomNamesAreLiteralInTheSelectionMessage() {
+        val name = "50% 折扣 %s %1\$d"
+        val phone = RoomPhone(startOnList = true, cardName = name)
+        val store = runBot(phone) { day.wheelDone = true }
+        assertEquals(listOf("card", "coin"), phone.taps)
+        assertEquals(1, store.day.coinClaims)
+        assertTrue(AppLog.recent().any { "選擇 $name（" in it && "預估 " in it })
+    }
+
+    @Test
     fun officialEditorRoomUsesFixedClaimAmountAndMaximum() {
         val officialName = "蝦小編的店(官方)"
         val phone = RoomPhone(startOnList = true, cardName = officialName, cardMaxCoins = 0.1)
@@ -161,8 +171,8 @@ class BotWheelTest {
         assertTrue(
             "Unexpected selection message: $selectionMessage",
             selectionMessage?.contains(
-                "選房依據：蝦幣效率最高；候選前 1 間：\n${" ".repeat(25)}卡片主播(",
-            ) == true && selectionMessage.contains("\n${" ".repeat(22)}選擇 卡片主播（"),
+                "選房依據：蝦幣效率最高；候選前 1 間：\n${" ".repeat(28)}卡片主播(",
+            ) == true && selectionMessage.contains("\n${" ".repeat(23)}選擇 卡片主播（"),
         )
         assertTrue(console.any { "進房計數：主播 開始新一輪，從 0 次計算" in it })
         assertTrue(console.any { "→ 進入直播間 卡片主播" in it && "目的：直播間蝦幣" in it })

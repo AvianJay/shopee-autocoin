@@ -4,6 +4,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 // 主流程（對應電腦版 bot.py）：挑有蝦幣的直播間、待著領取、轉盤、定時開面板領觀看任務與提領。
@@ -74,25 +75,20 @@ private fun isOfficialEditorRoom(card: Card): Boolean =
 private fun effectiveMaxCoins(card: Card): Double? =
     if (isOfficialEditorRoom(card)) OFFICIAL_EDITOR_MAX_COINS else card.maxCoins
 
-private fun effectiveMaxCoins(names: Set<String>, maxCoins: Double?, card: Card? = null): Double? =
-    if (names.any { isOfficialEditorRoom(it) } || card?.let { isOfficialEditorRoom(it) } == true) {
-        OFFICIAL_EDITOR_MAX_COINS
-    } else {
-        maxCoins
-    }
+private fun Double.coins() = "%.2f".format(Locale.ROOT, this)
 
 private fun cardMaxLabel(card: Card): String =
     if (isOfficialEditorRoom(card)) {
         "估算最高 1.80（每次 0.30）"
     } else {
-        card.maxCoins?.let { "最高 ${"%.2f".format(it)}" } ?: "最高未知"
+        card.maxCoins?.let { "最高 ${it.coins()}" } ?: "最高未知"
     }
 
 private fun cardEntryBadge(card: Card): String =
     if (isOfficialEditorRoom(card)) {
         "估算 1.8（0.3/次）"
     } else {
-        card.maxCoins?.let { "最多 ${"%.2f".format(it).trimEnd('0').trimEnd('.')}" }
+        card.maxCoins?.let { "最多 ${it.coins().trimEnd('0').trimEnd('.')}" }
             ?: if (card.lottery) "抽獎" else "-"
     }
 
@@ -107,22 +103,41 @@ internal fun coinRoomEfficiency(
     return reward / (waitMinutes + switchSeconds / 60.0)
 }
 
-internal fun bestCoinRoom(
+internal data class RankedRoom(val card: Card, val efficiency: Double)
+
+/** 只保留紀錄要顯示的前三名；相同分數依原掃描順序，第一名即實際選擇。 */
+internal fun rankCoinRooms(
     cards: Collection<Card>,
     claimsFor: (String) -> Int,
     minCoins: Double,
     initialWaitMinutes: Double,
     switchSeconds: Int,
-): Card? = cards.asSequence()
-    .filter { (effectiveMaxCoins(it) ?: 0.0) >= minCoins }
-    .maxByOrNull {
-        coinRoomEfficiency(
-            effectiveMaxCoins(it) ?: 0.0,
-            claimsFor(it.key),
-            initialWaitMinutes,
-            switchSeconds,
-        )
+): List<RankedRoom> {
+    val best = ArrayList<RankedRoom>(3)
+    for (card in cards) {
+        val max = effectiveMaxCoins(card) ?: continue
+        if (!max.isFinite() || max < minCoins || card.key.isBlank()) continue
+        val rate = coinRoomEfficiency(max, claimsFor(card.key), initialWaitMinutes, switchSeconds)
+        var index = 0
+        while (index < best.size && best[index].efficiency >= rate) index++
+        if (index >= 3) continue
+        if (best.size == 3) best.removeAt(2)
+        best.add(index, RankedRoom(card, rate))
     }
+    return best
+}
+
+private fun roomChoiceMessage(ranked: List<RankedRoom>, totalClaims: (String) -> Int): String {
+    val indent = " ".repeat(28)
+    val candidates = ranked.joinToString("；\n$indent") { (card, rate) ->
+        "${card.key}(${cardMaxLabel(card)}，共領 ${totalClaims(card.key)} 次，效率 ${"%.4f".format(Locale.ROOT, rate)}/分)"
+    }
+    val (selected, rate) = ranked.first()
+    // 只格式化數字，房名含「50%」等符號也不能變成格式字串。
+    return "選房依據：蝦幣效率最高；候選前 ${ranked.size} 間：\n$indent$candidates。\n" +
+        "${" ".repeat(23)}選擇 ${selected.key}（${cardMaxLabel(selected)}，共領 ${totalClaims(selected.key)} 次，" +
+        "預估 ${"%.4f".format(Locale.ROOT, rate)} 蝦幣/分）"
+}
 
 private fun round2(v: Double) = (v * 100).roundToInt() / 100.0
 
@@ -386,15 +401,9 @@ class Bot(
     /** 挑下一間：轉盤優先；直播間蝦幣依下一筆預期收益率排序；最後累積觀看任務。 */
     private fun choose(cards: Map<String, Card>): Pair<Card?, String> {
         val day = this.day
-        var roomStateChanged = false
-        for (card in cards.values) {
-            if (observeRoomMax(card.key, effectiveMaxCoins(card))) {
-                day.room(card.key).done = false
-                roomStateChanged = true
-            }
-        }
-        if (roomStateChanged) store.save()
-        val fresh = cards.values.filter { !day.roomDone(it.key) }
+        val rooms = cards.values.distinctBy { it.key }
+        observeRoomMaxes(rooms.associate { it.key to effectiveMaxCoins(it) })
+        val fresh = rooms.filterNot { day.roomDone(it.key) }
         if (day.canTryWheel(now())) {
             fresh.firstOrNull { it.lottery && !day.flag(it.key) { r -> r.wheel } }?.let {
                 AppLog.i("選房依據：轉盤優先，選擇 ${it.key}（${cardMaxLabel(it)}）")
@@ -403,42 +412,17 @@ class Bot(
             }
         }
         if (!day.coinLimitHit) {
-            bestCoinRoom(
+            val ranked = rankCoinRooms(
                 fresh,
-                claimsFor = { store.roomClaims(it) },
+                claimsFor = store::roomClaims,
                 minCoins = cfg.minRoomCoins,
                 initialWaitMinutes = cfg.roomInitialWaitMinutes,
                 switchSeconds = cfg.roomSwitchSeconds,
-            )?.let {
-                val ranked = fresh
-                    .filter { card -> (effectiveMaxCoins(card) ?: 0.0) >= cfg.minRoomCoins }
-                    .map { card ->
-                        val claims = store.roomClaims(card.key)
-                        card to coinRoomEfficiency(
-                            effectiveMaxCoins(card) ?: 0.0,
-                            claims,
-                            cfg.roomInitialWaitMinutes,
-                            cfg.roomSwitchSeconds,
-                        )
-                    }
-                    .sortedByDescending { candidate -> candidate.second }
-                val candidateIndent = " ".repeat(28)
-                val candidates = ranked.take(3).joinToString("；\n$candidateIndent") { (candidate, efficiency) ->
-                    "${candidate.key}(${cardMaxLabel(candidate)}，共領 ${store.roomTotalClaims(candidate.key)} 次，效率 ${"%.4f".format(efficiency)}/分)"
-                }
-                val rate = coinRoomEfficiency(
-                    effectiveMaxCoins(it) ?: 0.0,
-                    store.roomClaims(it.key),
-                    cfg.roomInitialWaitMinutes,
-                    cfg.roomSwitchSeconds,
-                )
-                AppLog.i(
-                    "選房依據：蝦幣效率最高；候選前 ${minOf(3, ranked.size)} 間：\n" +
-                        "$candidateIndent$candidates。\n" +
-                        "${" ".repeat(23)}選擇 ${it.key}（${cardMaxLabel(it)}，共領 ${store.roomTotalClaims(it.key)} 次，預估 %.4f 蝦幣/分）".format(rate),
-                )
+            )
+            if (ranked.isNotEmpty()) {
+                AppLog.i(roomChoiceMessage(ranked, store::roomTotalClaims))
                 status("找直播間中｜尋找直播間蝦幣")
-                return it to "coins"
+                return ranked.first().card to "coins"
             }
         }
         if (!day.watchDone) {
@@ -453,19 +437,16 @@ class Bot(
         return null to ""
     }
 
-    private fun observeRoomMax(key: String, maxCoins: Double?): Boolean {
-        val previousMax = store.roomMaxCoins(key)
-        val previousClaims = store.roomClaims(key)
-        val changed = store.observeRoomMax(key, maxCoins)
-        if (changed) {
-            val previousLabel = previousMax?.let { "%.2f".format(it) } ?: "未知"
-            val currentLabel = maxCoins?.let { "%.2f".format(it) } ?: "未知"
+    private fun observeRoomMaxes(maxima: Map<String, Double?>) {
+        val resets = store.observeRoomMaxes(maxima)
+        for ((key, before, after, previousClaims) in resets) {
+            day.room(key).done = false
             AppLog.i(
-                "領取懲罰次數歸零：$key（最高 X $previousLabel → $currentLabel；" +
+                "領取懲罰次數歸零：$key（最高 X ${before.coins()} → ${after.coins()}；" +
                     "本波已領 $previousClaims 次 → 0 次）",
             )
         }
-        return changed
+        if (resets.isNotEmpty()) store.save()
     }
 
     /** 捲回那張卡片並點進去。 */
@@ -474,6 +455,10 @@ class Bot(
             val s = phone.snapshot()
             val hit = readCards(s).firstOrNull { it.rid == card.rid && it.height >= y(300) }
             if (hit != null) {
+                if (!card.matchesRoom(hit)) {
+                    AppLog.w("列表卡片已變更，取消進入 ${card.key}")
+                    return null
+                }
                 phone.tap(hit.center)
                 val (scr, room) = waitFor(setOf(Screen.ROOM), 15_000)
                 if (scr != Screen.ROOM) return null
@@ -505,8 +490,8 @@ class Bot(
             return null to ""
         }
         val badge = cardEntryBadge(card)
-        AppLog.i("→ 進入直播間 ${card.key}（$badge，${card.viewers} 人在看）目的：${roomPurposeLabel(purpose)}")
         if (enter(card) == null) return null to ""
+        AppLog.i("→ 進入直播間 ${card.key}（$badge，${card.viewers} 人在看）目的：${roomPurposeLabel(purpose)}")
         return card to purpose
     }
 
@@ -532,6 +517,9 @@ class Bot(
         var wheelChecked = false
         var lastWheel = ""
         var key = ""
+        var roomKeys = emptySet<String>()
+        var maxCoins = card?.maxCoins
+        var official = card?.let { isOfficialEditorRoom(it) } == true
         while (true) {
             val (scr, s) = look()
             if (scr != Screen.ROOM) {
@@ -544,12 +532,11 @@ class Bot(
                 return "switched" to key
             }
             val day = this.day
-            if (key.isEmpty()) {
+            if (key.isEmpty() && r.key.isNotBlank()) {
                 AppLog.d("進房：${r.key}｜直播間蝦幣 ${r.coin.coin} ${r.coin.state.ifEmpty { "-" }}｜轉盤 '${r.wheel}'｜紅包雨 ${r.rains.ifEmpty { "-" }}")
                 key = r.key
                 val hadActiveVisit = store.hasActiveRoomVisit(key)
-                store.beginOrResumeRoomVisit(key)
-                val visitClaims = store.roomVisitClaims(key)
+                val visitClaims = store.beginOrResumeRoomVisit(key)
                 AppLog.i(
                     if (hadActiveVisit) {
                         "進房計數：恢復 ${key} 的本輪次數 $visitClaims"
@@ -557,29 +544,27 @@ class Bot(
                         "進房計數：${key} 開始新一輪，從 0 次計算"
                     },
                 )
-                val roomKeys = setOf(key, card?.key.orEmpty()).filter { it.isNotEmpty() }.toSet()
-                val roomMaxCoins = effectiveMaxCoins(roomKeys, card?.maxCoins, card)
-                var roomStateChanged = false
-                for (roomKey in roomKeys) {
-                    if (observeRoomMax(roomKey, roomMaxCoins)) {
-                        day.room(roomKey).done = false
-                        roomStateChanged = true
-                    }
-                }
-                if (roomStateChanged) store.save()
+                roomKeys = setOfNotNull(key, card?.key?.takeIf { it.isNotBlank() })
+                official = official || isOfficialEditorRoom(key)
+                if (official) maxCoins = OFFICIAL_EDITOR_MAX_COINS
+                observeRoomMaxes(roomKeys.associateWith { maxCoins })
             } else if (r.wheel != lastWheel) {
                 AppLog.d("轉盤狀態：'$lastWheel' → '${r.wheel}'")
             }
             lastWheel = r.wheel
             val verdict = checkMessages(s)
             if (verdict == "room_done" || (verdict == "daily_limit" && purpose == "coins")) return verdict to key
+            if (key.isEmpty()) {
+                if (now() - start > 30_000L) return "lost" to key
+                sleep(1000)
+                continue
+            }
             val visitClaims = store.roomVisitClaims(key)
             if (purpose == "coins" && visitClaims >= cfg.roomClaimsPerVisit) return "claim_batch" to key
 
             // 幸運轉盤：每間一次，每天 10 次。「已參加」只代表關注過，不代表轉過
             if (!wheelChecked && day.canTryWheel(now())) {
                 val hasWheel = r.wheel == "參加" || r.wheel == "已參加"
-                val roomKeys = setOf(key, card?.key.orEmpty()).filter { it.isNotEmpty() }
                 if ((hasWheel || card?.lottery == true) && roomKeys.none { day.flag(it) { stat -> stat.wheel } }) {
                     wheelChecked = true
                     val settled = hasWheel && playWheel(r)
@@ -640,12 +625,8 @@ class Bot(
             if (r.coin.claimable) {
                 if ("成功" in r.claimed) {
                     sleep(1000)  // 上一次的成功提示還在，按鈕還沒換掉
-                } else if (key.isNotEmpty()) {
-                    val roomKeys = setOf(key, card?.key.orEmpty()).filter { it.isNotEmpty() }.toSet()
-                    val officialEditorRoom = isOfficialEditorRoom(key) || card?.let { isOfficialEditorRoom(it) } == true
-                    claim(r, key, roomKeys, effectiveMaxCoins(roomKeys, card?.maxCoins, card), officialEditorRoom)
                 } else {
-                    sleep(1000)  // 等主播資訊載入後再記帳
+                    claim(r, key, roomKeys, maxCoins, official)
                 }
                 continue
             }
@@ -735,14 +716,15 @@ class Bot(
         day.coinClaims++
         day.coinTotal = round2(day.coinTotal + creditedAmount)
         store.save()
-        val roomClaims = store.roomClaims(key)
-        status(liveCoinStatus(key, store.roomVisitClaims(key)))
+        val visitClaims = store.roomVisitClaims(key)
+        status(liveCoinStatus(key, visitClaims))
         AppLog.i(
             "領取結果：成功 +%.2f（確認方式：%s）｜%s 本輪第 %d 次、今天第 %d 次，共 %.2f".format(
+                Locale.ROOT,
                 creditedAmount,
-                confirmation,
+                if (officialEditorRoom) "$confirmation，金額估算" else confirmation,
                 key,
-                store.roomVisitClaims(key),
+                visitClaims,
                 day.coinClaims,
                 day.coinTotal,
             ),

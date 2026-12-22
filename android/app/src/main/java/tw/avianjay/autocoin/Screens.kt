@@ -118,6 +118,12 @@ class Card(
     val title: String,
 ) {
     val key get() = streamer.ifEmpty { title }
+
+    /** 清單更新後同一個 rid 可能已經是別間房；主播優先，卡片不完整時核對標題。 */
+    fun matchesRoom(other: Card): Boolean {
+        if (streamer.isNotBlank() && other.streamer.isNotBlank()) return streamer == other.streamer
+        return title.isNotBlank() && title == other.title
+    }
 }
 
 // 卡片上的標籤，不是標題
