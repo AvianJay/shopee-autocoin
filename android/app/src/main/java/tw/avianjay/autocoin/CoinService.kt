@@ -151,7 +151,9 @@ class CoinService : AccessibilityService(), Phone {
                 startCountdownSeconds = remaining
                 statusText = "即將開始(${remaining}s)"
                 badge?.text = getString(R.string.badge_countdown, remaining)
-                main.postDelayed(this, 1000)
+                // 對齊原始截止時間，不讓重繪或主執行緒延遲累積到下一秒。
+                val nextTick = deadline - (remaining - 1) * 1000L
+                main.postDelayed(this, (nextTick - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             }
         }
         startCountdownTask = task
