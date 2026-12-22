@@ -69,6 +69,12 @@ class CoinService : AccessibilityService(), Phone {
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED ->
                 if (event.packageName == SHOPEE && event.className?.contains("Toast") == true) {
                     toast = event.text.joinToString("")
+                    if (running || countingDown) {
+                        riskMessage(toast)?.let { reason ->
+                            stopBot()
+                            AppLog.readAsync(this) { AppLog.e("停止：蝦皮回報「$reason」，為了帳號安全先停止") }
+                        }
+                    }
                 }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
                 if (event.packageName == SHOPEE) shopeeWindowClass = event.className?.toString() ?: ""

@@ -261,9 +261,26 @@ class CoinServiceStopTest {
     }
 
     @Test
+    fun riskToastCancelsAQueuedActionWithoutWaitingForTheNextSnapshot() {
+        service.startBot()
+        val thread = waitForQueuedLaunch()
+        val event = AccessibilityEvent(AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED).apply {
+            packageName = SHOPEE
+            className = "android.widget.Toast"
+            text.add("偵測到風險活動")
+        }
+        service.onAccessibilityEvent(event)
+        thread.join(5000)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(thread.isAlive)
+        assertFalse(service.running)
+        assertNull(shadowOf(service as AccessibilityService).nextStartedActivity)
+    }
+
+    @Test
     fun onlyShopeeToastsUpdateTheBotToast() {
         fun sendToast(pkg: String, message: String) {
-            val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED)
+            val event = AccessibilityEvent(AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED)
             event.packageName = pkg
             event.className = "android.widget.Toast"
             event.text.add(message)
@@ -358,7 +375,7 @@ class CoinServiceStopTest {
     }
 
     private fun setForeground(pkg: String, desc: String = "") {
-        val root = AccessibilityNodeInfo.obtain().apply {
+        val root = AccessibilityNodeInfo().apply {
             packageName = pkg
             contentDescription = desc
             isVisibleToUser = true

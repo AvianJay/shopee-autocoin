@@ -2,11 +2,11 @@ package tw.avianjay.autocoin
 
 // 判斷目前在哪個畫面，以及解析直播間、「看更多」列表的內容（對應電腦版 screens.py）
 
-private val TIME = Regex("""(\d+):(\d{2})""")
+private val TIME = Regex("""(\d{1,7}):([0-5]\d)""")
 private val NUM = Regex("""\d+(?:\.\d+)?""")
-private val PURE_NUM = Regex("""\d+(?:\.\d+)?""")
 
-fun num(text: String?): Double? = text?.let { NUM.find(it)?.value?.toDouble() }
+fun num(text: String?): Double? =
+    text?.let { NUM.find(it)?.value?.toDoubleOrNull()?.takeIf(Double::isFinite) }
 
 fun countdown(state: String): Int? =
     TIME.matchEntire(state.trim())?.let { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() }
@@ -35,7 +35,7 @@ fun detect(s: Snap): Screen {
     if (s.id("draw_title") != null) return Screen.WHEEL
     if (s.text("立即提領") != null) return Screen.WITHDRAW
     if (s.text("待提領蝦幣數") != null) return Screen.PANEL
-    if (s.byPrefix("live_card_cover_").isNotEmpty()) return Screen.EXPLORE
+    if (s.nodes.any { it.rid.startsWith("live_card_cover_") }) return Screen.EXPLORE
     if (s.id("tv_anchor_name") != null || s.id("live_page_anchor_info_view") != null) {
         val pager = s.id("live_cubepage_0")
         val preview = s.text("向上滑動以查看完整內容") != null || (pager != null && pager.bounds.top > 100)
@@ -80,6 +80,8 @@ class Room(
     val close: Pt?,                  // 獨立直播間右上角的 X
 ) {
     val key get() = anchor.ifEmpty { title }
+    val claimSucceeded get() = "成功" in claimed && "未成功" !in claimed &&
+        "不成功" !in claimed && "失敗" !in claimed && "未能成功" !in claimed
 }
 
 fun readRoom(s: Snap): Room {
@@ -153,12 +155,15 @@ fun readCards(s: Snap): List<Card> = s.byPrefix("live_card_cover_").map { card -
 fun numberNear(s: Snap, anchor: N, below: Boolean): Double? {
     val a = anchor.bounds
     var best: Pair<Int, Double>? = null
-    for (n in s.nodes) {
-        if (!PURE_NUM.matches(n.text)) continue
+    for (n in s.labels) {
+        if (!NUM.matches(n.text)) continue
         val b = n.bounds
         if (b.right < a.left - 200 || b.left > a.right + 200) continue
         val gap = if (below) b.top - a.bottom else a.top - b.bottom
-        if (gap in -20..150 && (best == null || gap < best.first)) best = gap to n.text.toDouble()
+        if (gap in -20..150 && (best == null || gap < best.first)) {
+            val value = n.text.toDoubleOrNull()?.takeIf(Double::isFinite) ?: continue
+            best = gap to value
+        }
     }
     return best?.second
 }

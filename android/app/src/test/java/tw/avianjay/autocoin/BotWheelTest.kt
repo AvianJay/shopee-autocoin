@@ -226,6 +226,13 @@ class BotWheelTest {
         private var claimReads = 0
         private var coinTaps = 0
         private var toast = ""
+        private var elapsed = 1L
+
+        override fun elapsedMs() = elapsed
+        override fun delay(ms: Long) {
+            elapsed += ms
+            if (elapsed > 120_000) throw AssertionError("Unexpected wait in $screen: $elapsed ms")
+        }
 
         override fun snapshot(): Snap {
             val nodes = when (screen) {

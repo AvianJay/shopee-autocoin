@@ -68,6 +68,7 @@ class Day(val date: String) {
     var watchDone = false
     var withdrawals = 0
     var withdrawn = 0.0
+    var withdrawalPending = false
     var pending = 0.0
     var pendingBaselineSet = false
     var pendingBaseline = 0.0
@@ -94,6 +95,7 @@ class Day(val date: String) {
         put("wheelCooldownUntil", wheelCooldownUntil)
         put("watchTotal", watchTotal); put("watchMinutes", watchMinutes); put("watchDone", watchDone)
         put("withdrawals", withdrawals); put("withdrawn", withdrawn); put("pending", pending)
+        put("withdrawalPending", withdrawalPending)
         put("pendingBaselineSet", pendingBaselineSet); put("pendingBaseline", pendingBaseline)
         put("pendingLastObserved", pendingLastObserved)
         put("pendingGainLive", pendingGainLive); put("pendingGainWheel", pendingGainWheel)
@@ -119,6 +121,7 @@ class Day(val date: String) {
             watchTotal = o.optDouble("watchTotal", 0.0); watchMinutes = o.optInt("watchMinutes")
             watchDone = o.optBoolean("watchDone")
             withdrawals = o.optInt("withdrawals"); withdrawn = o.optDouble("withdrawn", 0.0)
+            withdrawalPending = o.optBoolean("withdrawalPending")
             pending = o.optDouble("pending", 0.0)
             pendingBaselineSet = o.optBoolean("pendingBaselineSet")
             pendingBaseline = o.optDouble("pendingBaseline", 0.0)
@@ -168,7 +171,7 @@ internal fun Day.homeSummary(): HomeSummarySections {
         "直播間蝦幣 $coinClaims 次 +${amount(coinTotal)}",
         "轉盤 $wheelSpins 次 +${amount(wheelTotal)}",
         "觀看任務 $watchMinutes 分鐘 +${amount(watchTotal)}",
-        "提領 $withdrawals/3 次 -${amount(withdrawn)}",
+        "提領 $withdrawals/3 次 -${amount(withdrawn)}" + if (withdrawalPending) "（結果待確認，今日暫停自動提領）" else "",
         "今日起始 ${amount(pendingBaseline)}",
         "今日增加 +${amount(coinTotal + wheelTotal + watchTotal)}",
         "待提領 ${amount(pending)}",
@@ -413,6 +416,14 @@ class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime
     @Synchronized
     fun save() {
         prefs.edit().putString("day", current.toJson().toString()).apply()
+    }
+
+    /** 只有送出提領前需要等待落盤；此方法由 bot 工作執行緒呼叫。 */
+    @Synchronized
+    internal fun beginWithdrawal(expected: Day): Boolean {
+        if (day !== expected || expected.withdrawalPending) return false
+        expected.withdrawalPending = true
+        return prefs.edit().putString("day", expected.toJson().toString()).commit()
     }
 
     /** 記錄待領取蝦幣的正向變化；來源未知時一律歸入直播間蝦幣。 */
