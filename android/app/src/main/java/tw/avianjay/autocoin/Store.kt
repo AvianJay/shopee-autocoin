@@ -7,12 +7,14 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.util.Locale
 
 internal fun roomRecordDate(now: LocalDateTime): String =
     (if (now.toLocalTime() < LocalTime.of(3, 0)) now.toLocalDate().minusDays(1) else now.toLocalDate()).toString()
 
 /** claims 用於本波獎勵的等待時間，totalClaims 是本房當日累計。 */
 internal data class RoomCoinRecord(var maxCoins: Double?, var claims: Int, var totalClaims: Int = claims)
+internal data class RoomMaxChange(val key: String, val before: Double, val after: Double, val previousClaims: Int)
 
 /** 使用者可以調的設定。 */
 class Settings(ctx: Context) {
@@ -66,6 +68,7 @@ class Day(val date: String) {
     var watchDone = false
     var withdrawals = 0
     var withdrawn = 0.0
+    var withdrawalPending = false
     var pending = 0.0
     var pendingBaselineSet = false
     var pendingBaseline = 0.0
@@ -92,6 +95,7 @@ class Day(val date: String) {
         put("wheelCooldownUntil", wheelCooldownUntil)
         put("watchTotal", watchTotal); put("watchMinutes", watchMinutes); put("watchDone", watchDone)
         put("withdrawals", withdrawals); put("withdrawn", withdrawn); put("pending", pending)
+        put("withdrawalPending", withdrawalPending)
         put("pendingBaselineSet", pendingBaselineSet); put("pendingBaseline", pendingBaseline)
         put("pendingLastObserved", pendingLastObserved)
         put("pendingGainLive", pendingGainLive); put("pendingGainWheel", pendingGainWheel)
@@ -106,7 +110,7 @@ class Day(val date: String) {
     }
 
     companion object {
-        fun fromJson(o: JSONObject) = Day(o.getString("date")).apply {
+        fun fromJson(o: JSONObject, includeRooms: Boolean = true) = Day(o.getString("date")).apply {
             coinClaims = o.optInt("coinClaims"); coinTotal = o.optDouble("coinTotal", 0.0)
             coinLimitHit = o.optBoolean("coinLimitHit")
             wheelSpins = o.optInt("wheelSpins"); wheelTotal = o.optDouble("wheelTotal", 0.0)
@@ -117,6 +121,7 @@ class Day(val date: String) {
             watchTotal = o.optDouble("watchTotal", 0.0); watchMinutes = o.optInt("watchMinutes")
             watchDone = o.optBoolean("watchDone")
             withdrawals = o.optInt("withdrawals"); withdrawn = o.optDouble("withdrawn", 0.0)
+            withdrawalPending = o.optBoolean("withdrawalPending")
             pending = o.optDouble("pending", 0.0)
             pendingBaselineSet = o.optBoolean("pendingBaselineSet")
             pendingBaseline = o.optDouble("pendingBaseline", 0.0)
@@ -126,7 +131,8 @@ class Day(val date: String) {
             pendingGainWatch = o.optDouble("pendingGainWatch", 0.0)
             pendingGainHint = o.optString("pendingGainHint")
             lastPanel = o.optLong("lastPanel"); finalPanel = o.optBoolean("finalPanel")
-            val rs = o.optJSONObject("rooms") ?: JSONObject()
+            if (!includeRooms) return@apply
+            val rs = o.optJSONObject("rooms") ?: return@apply
             for (k in rs.keys()) {
                 val r = rs.getJSONObject(k)
                 rooms[k] = RoomStat().apply {
@@ -139,14 +145,72 @@ class Day(val date: String) {
     }
 }
 
-class Store(ctx: Context) {
+internal fun nextDay(previous: Day, date: String) = Day(date).apply {
+    pending = previous.pending
+    pendingLastObserved = previous.pending
+}
+
+internal data class HomeSummarySections(
+    val date: String,
+    val liveCoins: String,
+    val wheel: String,
+    val watch: String,
+    val withdrawals: String,
+    val todayStart: String,
+    val todayGain: String,
+    val pending: String,
+) {
+    fun asLine() = listOf(date, liveCoins, wheel, watch, withdrawals, todayStart, todayGain, pending)
+        .joinToString("｜")
+}
+
+internal fun Day.homeSummary(): HomeSummarySections {
+    fun amount(value: Double) = "%.2f".format(Locale.ROOT, value)
+    return HomeSummarySections(
+        date,
+        "直播間蝦幣 $coinClaims 次 +${amount(coinTotal)}",
+        "轉盤 $wheelSpins 次 +${amount(wheelTotal)}",
+        "觀看任務 $watchMinutes 分鐘 +${amount(watchTotal)}",
+        "提領 $withdrawals/3 次 -${amount(withdrawn)}" + if (withdrawalPending) "（結果待確認，今日暫停自動提領）" else "",
+        "今日起始 ${amount(pendingBaseline)}",
+        "今日增加 +${amount(coinTotal + wheelTotal + watchTotal)}",
+        "待提領 ${amount(pending)}",
+    )
+}
+
+private fun readDay(raw: String?, today: String, includeRooms: Boolean): Day {
+    if (raw == null) return Day(today)
+    val day = try {
+        Day.fromJson(JSONObject(raw), includeRooms)
+    } catch (_: Exception) {
+        if (includeRooms) AppLog.w("讀取統計失敗，從頭開始")
+        return Day(today)
+    }
+    return if (day.date == today) day else nextDay(day, today)
+}
+
+/** 唯讀：首頁只在統計或日期改變時解碼，不建立第二份可寫 Store 或遷移房間紀錄。 */
+internal class HomeStatsReader(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("state", Context.MODE_PRIVATE)
+    private var previous: String? = null
+    private var cached: HomeSummarySections? = null
+
+    fun read(today: String = LocalDate.now().toString()): HomeSummarySections {
+        val raw = prefs.getString("day", null)
+        cached?.let { if (it.date == today && raw == previous) return it }
+        previous = raw
+        return readDay(raw, today, includeRooms = false).homeSummary().also { cached = it }
+    }
+}
+
+class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime::now) {
     private val prefs = ctx.getSharedPreferences("state", Context.MODE_PRIVATE)
     private val roomRecordPrefs = ctx.getSharedPreferences("room_coin_records", Context.MODE_PRIVATE)
-    private var current: Day = load()
-    private var roomRecordsDate = roomRecordPrefs.getString("date", roomRecordDate(LocalDateTime.now()))!!
+    private var current: Day = readDay(prefs.getString("day", null), today(), includeRooms = true)
+    private var roomRecordsDate = roomRecordPrefs.getString("date", roomRecordDate(clock()))!!
     private val roomRecords = loadRoomRecords()
 
-    private fun today() = LocalDate.now().toString()
+    private fun today() = clock().toLocalDate().toString()
 
     private fun loadRoomRecords(): HashMap<String, RoomCoinRecord> = synchronized(roomRecordPrefs) {
         val raw = roomRecordPrefs.getString("records", null)
@@ -194,19 +258,19 @@ class Store(ctx: Context) {
     }
 
     private fun ensureRoomRecordDate() {
-        val date = roomRecordDate(LocalDateTime.now())
+        val date = roomRecordDate(clock())
         if (roomRecordsDate != date) {
             roomRecords.clear()
             roomRecordsDate = date
-            saveRoomRecords(editor = clearRoomVisit(roomRecordPrefs.edit()))
+            saveRoomRecords { clearRoomVisit(this) }
         }
     }
 
     private fun saveRoomRecords(
         records: Map<String, RoomCoinRecord> = roomRecords,
-        editor: SharedPreferences.Editor = roomRecordPrefs.edit(),
+        updateVisit: SharedPreferences.Editor.() -> Unit = {},
     ) {
-        editor
+        roomRecordPrefs.edit()
             .putString("date", roomRecordsDate)
             .putString("records", JSONObject().apply {
                 for ((key, record) in records) put(key, JSONObject().apply {
@@ -215,13 +279,14 @@ class Store(ctx: Context) {
                     put("totalClaims", record.totalClaims)
                 })
             }.toString())
+            .apply(updateVisit)
             .apply()
     }
 
     private fun normalizeMaxCoins(value: Double): Double = roundStoreDiff(0.0, value)
 
     private fun updateRoomMax(key: String, value: Double?): Boolean {
-        if (key.isEmpty() || value == null) return false
+        if (key.isBlank() || value == null || !value.isFinite() || value < 0.0) return false
         val maxCoins = normalizeMaxCoins(value)
         val record = roomRecords[key]
         if (record == null) {
@@ -234,14 +299,33 @@ class Store(ctx: Context) {
         return true
     }
 
-    /** 更新卡片上限。已有上限且數值改變時，重置該房次數並回傳 true。 */
+    /** 同一次掃描只序列化、寫入一次。首次取得上限不重置既有次數。 */
     @Synchronized
-    fun observeRoomMax(key: String, maxCoins: Double?): Boolean {
+    internal fun observeRoomMaxes(maxima: Map<String, Double?>): List<RoomMaxChange> {
         ensureRoomRecordDate()
-        val previouslyKnown = roomRecords[key]?.maxCoins != null
-        val changed = updateRoomMax(key, maxCoins)
-        if (changed) saveRoomRecords()
-        return previouslyKnown && changed
+        var dirty = false
+        val resets = mutableListOf<RoomMaxChange>()
+        for ((key, value) in maxima) {
+            val previous = roomRecords[key]
+            val before = previous?.maxCoins
+            val count = previous?.claims ?: 0
+            if (!updateRoomMax(key, value)) continue
+            dirty = true
+            if (before != null) {
+                resets.add(RoomMaxChange(key, before, checkNotNull(previous.maxCoins), count))
+            }
+        }
+        if (dirty) saveRoomRecords()
+        return resets
+    }
+
+    fun observeRoomMax(key: String, maxCoins: Double?) =
+        observeRoomMaxes(mapOf(key to maxCoins)).isNotEmpty()
+
+    @Synchronized
+    fun roomMaxCoins(key: String): Double? {
+        ensureRoomRecordDate()
+        return roomRecords[key]?.maxCoins
     }
 
     @Synchronized
@@ -272,6 +356,12 @@ class Store(ctx: Context) {
     }
 
     @Synchronized
+    fun hasActiveRoomVisit(key: String): Boolean {
+        ensureRoomRecordDate()
+        return key.isNotEmpty() && roomRecordPrefs.getString("activeVisitKey", "") == key
+    }
+
+    @Synchronized
     fun roomVisitClaims(key: String): Int {
         ensureRoomRecordDate()
         return storedRoomVisitClaims(key)
@@ -295,39 +385,29 @@ class Store(ctx: Context) {
     @Synchronized
     fun recordRoomClaim(keys: Set<String>, maxCoins: Double?, visitKey: String = "") {
         ensureRoomRecordDate()
-        val validKeys = keys.filter { it.isNotEmpty() }.toSet()
-        for (key in validKeys) {
+        for (key in keys) {
+            if (key.isBlank()) continue
             updateRoomMax(key, maxCoins)
             val record = roomRecords.getOrPut(key) { RoomCoinRecord(null, 0) }
             record.claims++
             record.totalClaims++
         }
-        val editor = roomRecordPrefs.edit()
-        if (visitKey in validKeys) {
-            editor.putString("activeVisitKey", visitKey)
-                .putInt("activeVisitClaims", storedRoomVisitClaims(visitKey) + 1)
+        saveRoomRecords {
+            if (visitKey.isNotBlank() && visitKey in keys) {
+                putString("activeVisitKey", visitKey)
+                putInt("activeVisitClaims", storedRoomVisitClaims(visitKey) + 1)
+            }
         }
-        saveRoomRecords(editor = editor)
-    }
-
-    private fun load(): Day {
-        val raw = prefs.getString("day", null)
-        val day = try {
-            raw?.let { Day.fromJson(JSONObject(it)) }
-        } catch (e: Exception) {
-            AppLog.w("讀取統計失敗，從頭開始：$e")
-            null
-        }
-        return if (day != null && day.date == today()) day else Day(today())
     }
 
     /** 換日時自動重來。 */
     @get:Synchronized
     val day: Day
         get() {
-            if (current.date != today()) {
-                AppLog.i("換日了：${summary()}")
-                current = Day(today())
+            val date = today()
+            if (current.date != date) {
+                AppLog.i("換日了：${current.homeSummary().asLine()}")
+                current = nextDay(current, date)
                 save()
             }
             return current
@@ -338,10 +418,22 @@ class Store(ctx: Context) {
         prefs.edit().putString("day", current.toJson().toString()).apply()
     }
 
+    /** 只有送出提領前需要等待落盤；此方法由 bot 工作執行緒呼叫。 */
+    @Synchronized
+    internal fun beginWithdrawal(expected: Day): Boolean {
+        if (day !== expected || expected.withdrawalPending) return false
+        expected.withdrawalPending = true
+        return prefs.edit().putString("day", expected.toJson().toString()).commit()
+    }
+
     /** 記錄待領取蝦幣的正向變化；來源未知時一律歸入直播間蝦幣。 */
     @Synchronized
     fun observePending(value: Double, sourceHint: String = ""): Double {
-        val day = current
+        val day = this.day
+        if (!value.isFinite() || value < 0) return 0.0
+        if (day.pendingBaselineSet && day.pendingLastObserved == value && day.pendingGainHint.isEmpty()) {
+            return (value - day.pendingBaseline).coerceAtLeast(0.0)
+        }
         if (!day.pendingBaselineSet) {
             day.pendingBaselineSet = true
             day.pendingBaseline = value
@@ -364,14 +456,15 @@ class Store(ctx: Context) {
         return (value - day.pendingBaseline).coerceAtLeast(0.0)
     }
 
+    @Synchronized
     fun markPendingGainHint(source: String) {
-        current.pendingGainHint = source
+        day.pendingGainHint = source
         save()
     }
 
     @Synchronized
     fun recordWheelUnavailable(now: Long = System.currentTimeMillis()) {
-        val day = current
+        val day = this.day
         if (day.wheelRetryAfter > 0L && now >= day.wheelRetryAfter) {
             day.wheelUnavailableCount = 0
             day.wheelRetryAfter = 0L
@@ -391,18 +484,5 @@ class Store(ctx: Context) {
     private fun roundStoreAdd(a: Double, b: Double): Double =
         ((a + b) * 100).roundToInt() / 100.0
 
-    fun summary(): String {
-        val d = current
-        val todayGain = d.coinTotal + d.wheelTotal + d.watchTotal
-        return "${d.date}｜直播間蝦幣 ${d.coinClaims} 次 +%.2f｜轉盤 ${d.wheelSpins} 次 +%.2f｜觀看任務 ${d.watchMinutes} 分鐘 +%.2f｜提領 ${d.withdrawals}/3 次 -%.2f｜今日起始 %.2f｜今日增加 +%.2f｜待提領 %.2f"
-            .format(
-                d.coinTotal,
-                d.wheelTotal,
-                d.watchTotal,
-                d.withdrawn,
-                d.pendingBaseline,
-                todayGain,
-                d.pending,
-            )
-    }
+    fun summary(): String = day.homeSummary().asLine()
 }

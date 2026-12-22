@@ -2,6 +2,7 @@ package tw.avianjay.autocoin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -47,6 +48,22 @@ class StorePendingTest {
     }
 
     @Test
+    fun scanningManyRoomsPersistsAllRecordsAndOnlyResetsChangedMaxima() {
+        val rooms = (1..100).associate { "主播$it" to 1.2 }
+        assertTrue(store.observeRoomMaxes(rooms).isEmpty())
+        store.recordRoomClaim(setOf("主播1", "主播2"), 1.2, visitKey = "主播1")
+        val update = rooms + mapOf("主播1" to 0.6, "主播2" to null, "主播3" to 1.201, "主播4" to Double.NaN)
+        assertEquals(listOf(RoomMaxChange("主播1", 1.2, 0.6, 1)), store.observeRoomMaxes(update))
+        assertTrue(store.observeRoomMaxes(update).isEmpty())
+        val restored = Store(RuntimeEnvironment.getApplication())
+        assertEquals(0, restored.roomClaims("主播1"))
+        assertEquals(1, restored.roomTotalClaims("主播1"))
+        assertEquals(1, restored.roomVisitClaims("主播1"))
+        assertEquals(1, restored.roomClaims("主播2"))
+        for (i in 2..100) assertEquals(1.2, restored.roomMaxCoins("主播$i")!!, 0.001)
+    }
+
+    @Test
     fun firstKnownMaximumKeepsEarlierRoomClaims() {
         val app = RuntimeEnvironment.getApplication()
         store.recordRoomClaim(setOf("主播"), null)
@@ -87,6 +104,73 @@ class StorePendingTest {
             "2026-11-26",
             roomRecordDate(LocalDateTime.of(2026, 11, 26, 3, 0)),
         )
+    }
+
+    @Test
+    fun pendingBalanceSurvivesLoadingStateFromPreviousDay() {
+        val app = RuntimeEnvironment.getApplication()
+        val previousDay = JSONObject()
+            .put("date", LocalDate.now().minusDays(1).toString())
+            .put("coinClaims", 4)
+            .put("pending", 7.25)
+            .put("pendingBaselineSet", true)
+            .put("pendingBaseline", 5.0)
+        app.getSharedPreferences("state", android.content.Context.MODE_PRIVATE).edit()
+            .putString("day", previousDay.toString()).commit()
+
+        val next = Store(app).day
+
+        assertEquals(7.25, next.pending, 0.001)
+        assertEquals(7.25, next.pendingLastObserved, 0.001)
+        assertFalse(next.pendingBaselineSet)
+        assertEquals(0, next.coinClaims)
+    }
+
+    @Test
+    fun midnightObservationAndThreeAmRolloverUseDifferentBoundariesWithoutRestart() {
+        var now = LocalDateTime.of(2026, 12, 31, 23, 59)
+        val app = RuntimeEnvironment.getApplication()
+        val active = Store(app) { now }
+        active.observePending(5.0)
+        active.recordRoomClaim(setOf("主播"), 1.2, "主播")
+        active.day.coinClaims = 1
+        active.markPendingGainHint("wheel")
+        now = now.plusMinutes(1)
+        active.observePending(5.2)
+        assertEquals("2027-01-01", active.day.date)
+        assertEquals(5.2, active.day.pendingBaseline, 0.001)
+        assertEquals(0.0, active.day.pendingGainWheel, 0.001)
+        assertEquals(0, active.day.coinClaims)
+        assertEquals(1, active.roomVisitClaims("主播"))
+        now = now.plusHours(3)
+        assertEquals(0, active.roomVisitClaims("主播"))
+        assertEquals(0, active.roomTotalClaims("主播"))
+        assertEquals(5.2, Store(app) { now }.day.pending, 0.001)
+    }
+
+    @Test
+    fun homeSummaryReusesUnchangedStatsAndReflectsWorkerWritesAndMidnight() {
+        val app = RuntimeEnvironment.getApplication()
+        val reader = HomeStatsReader(app)
+        store.day.coinClaims = 1
+        store.observePending(2.5)
+        val first = reader.read()
+        repeat(100) { assertSame(first, reader.read()) }
+        store.observePending(3.75)
+        assertEquals("待提領 3.75", reader.read().pending)
+        val next = reader.read(LocalDate.now().plusDays(1).toString())
+        assertEquals("待提領 3.75", next.pending)
+        assertEquals("直播間蝦幣 0 次 +0.00", next.liveCoins)
+        assertEquals("今日起始 0.00", next.todayStart)
+        assertEquals(1, Store(app).day.coinClaims)
+    }
+
+    @Test
+    fun invalidBalancesCannotCorruptPersistedState() {
+        store.observePending(3.75)
+        listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY).forEach { store.observePending(it) }
+        assertEquals(3.75, store.day.pending, 0.001)
+        assertEquals(3.75, Store(RuntimeEnvironment.getApplication()).day.pending, 0.001)
     }
 
     @Test

@@ -29,6 +29,7 @@ class BotForegroundTest {
             assertTrue(phone.launches.isEmpty())
             assertEquals(0, phone.actions)
         }
+        assertTrue(AppLog.recent().any { "前景是 com.android.launcher" in it })
     }
 
     @Test

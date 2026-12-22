@@ -18,6 +18,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -25,16 +26,16 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 無障礙服務：讀蝦皮的畫面、用手勢點座標（跟 MacroDroid 按座標一樣），
- * 並在畫面最下方放一條小狀態列（點它可以開始／停止，執行中會讓螢幕保持亮著）。
+ * 並在畫面最下方放一條小狀態列（點它可以開始／停止，連點三次會停止並隱藏）。
  */
 class CoinService : AccessibilityService(), Phone {
 
     companion object {
         private const val STOPPED = "蝦幣 ■ 已停止"
+        private const val BADGE_TRIPLE_TAP_WINDOW_MS = 600L
 
-        @Volatile
-        var instance: CoinService? = null
-            private set
+        @Volatile private var activeService = WeakReference<CoinService>(null)
+        val instance: CoinService? get() = activeService.get()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -50,17 +51,17 @@ class CoinService : AccessibilityService(), Phone {
 
     private var badge: TextView? = null
     private var badgeParams: WindowManager.LayoutParams? = null
+    private var badgeTapCount = 0
+    private var lastBadgeTapAt = 0L
 
     val running get() = worker != null && !stopRequested
     val stopping get() = worker != null && stopRequested
     val countingDown get() = startCountdownTask != null
 
     override fun onServiceConnected() {
-        AppLog.init(this)
-        instance = this
-        showBadge()
+        activeService = WeakReference(this)
         setBadgeVisible(Settings(this).badgeVisible)
-        AppLog.i("無障礙服務已連線")
+        AppLog.readAsync(this) { AppLog.i("無障礙服務已連線") }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -68,9 +69,16 @@ class CoinService : AccessibilityService(), Phone {
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED ->
                 if (event.packageName == SHOPEE && event.className?.contains("Toast") == true) {
                     toast = event.text.joinToString("")
+                    if (running || countingDown) {
+                        riskMessage(toast)?.let { reason ->
+                            stopBot()
+                            AppLog.readAsync(this) { AppLog.e("停止：蝦皮回報「$reason」，為了帳號安全先停止") }
+                        }
+                    }
                 }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
                 if (event.packageName == SHOPEE) shopeeWindowClass = event.className?.toString() ?: ""
+            else -> Unit
         }
     }
 
@@ -79,14 +87,14 @@ class CoinService : AccessibilityService(), Phone {
     override fun onUnbind(intent: Intent?): Boolean {
         stopBot()
         hideBadge()
-        instance = null
+        if (instance === this) activeService.clear()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         stopBot()
         hideBadge()
-        if (instance === this) instance = null
+        if (instance === this) activeService.clear()
         super.onDestroy()
     }
 
@@ -95,10 +103,13 @@ class CoinService : AccessibilityService(), Phone {
         cancelStartCountdown()
         // 舊工作確實結束後才能再開，避免兩個 bot 同時操作或寫入統計。
         if (worker != null) return
+        clearToast()
         stopRequested = false
         val thread = Thread({
             val current = Thread.currentThread()
             try {
+                AppLog.init(applicationContext)
+                if (stopRequested) return@Thread
                 val bot = Bot(this, Store(this), Settings(this)) { text ->
                     main.post {
                         if (worker === current && !stopRequested) setStatus(text)
@@ -127,6 +138,7 @@ class CoinService : AccessibilityService(), Phone {
         val deadline = SystemClock.elapsedRealtime() + seconds * 1000L
         val task = object : Runnable {
             override fun run() {
+                if (startCountdownTask !== this) return
                 val remaining = ((deadline - SystemClock.elapsedRealtime() + 999) / 1000)
                     .toInt()
                     .coerceAtLeast(0)
@@ -138,7 +150,7 @@ class CoinService : AccessibilityService(), Phone {
                 }
                 startCountdownSeconds = remaining
                 statusText = "即將開始(${remaining}s)"
-                badge?.text = "蝦幣 ▶ 取消開始(${remaining}s)"
+                badge?.text = getString(R.string.badge_countdown, remaining)
                 main.postDelayed(this, 1000)
             }
         }
@@ -154,7 +166,7 @@ class CoinService : AccessibilityService(), Phone {
         statusText = "已停止"
         badge?.apply {
             text = STOPPED
-            isEnabled = true
+            isEnabled = visibility == View.VISIBLE
         }
     }
 
@@ -169,7 +181,8 @@ class CoinService : AccessibilityService(), Phone {
             statusText = "停止中…"
             badge?.apply {
                 text = "蝦幣 ■ 停止中…"
-                isEnabled = false
+                // 保持可接收剩餘連點，但停止中不允許再啟動。
+                isEnabled = visibility == View.VISIBLE
             }
             keepScreenOn(false)
         }
@@ -179,8 +192,9 @@ class CoinService : AccessibilityService(), Phone {
         if (badge == null) showBadge()
         val view = badge ?: return
         val params = badgeParams ?: return
+        if (!visible) resetBadgeTaps()
         view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        view.isEnabled = visible && !stopping
+        view.isEnabled = visible
         params.flags = if (visible) {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         } else {
@@ -190,10 +204,11 @@ class CoinService : AccessibilityService(), Phone {
     }
 
     private fun setStatus(text: String) {
+        if (statusText == text) return
         statusText = text
         badge?.apply {
-            this.text = "蝦幣 ▶ $text"
-            isEnabled = true
+            this.text = getString(R.string.badge_status, text)
+            isEnabled = visibility == View.VISIBLE
         }
     }
 
@@ -201,12 +216,35 @@ class CoinService : AccessibilityService(), Phone {
         statusText = "已停止"
         badge?.apply {
             text = STOPPED
-            isEnabled = true
+            isEnabled = visibility == View.VISIBLE
         }
         keepScreenOn(false)
     }
 
     // ---------------- 狀態列浮窗 ----------------
+    private fun resetBadgeTaps() {
+        badgeTapCount = 0
+        lastBadgeTapAt = 0L
+    }
+
+    private fun handleBadgeTap() {
+        if (badge?.visibility != View.VISIBLE) return
+        val now = SystemClock.elapsedRealtime()
+        val consecutive = badgeTapCount > 0 && now - lastBadgeTapAt <= BADGE_TRIPLE_TAP_WINDOW_MS
+        badgeTapCount = if (consecutive) badgeTapCount + 1 else 1
+        lastBadgeTapAt = now
+        when {
+            badgeTapCount >= 3 -> {
+                stopBot()
+                Settings(this).badgeVisible = false
+                setBadgeVisible(false)
+            }
+            running || countingDown -> stopBot()
+            // 第一點如果是停止，第二點就算 worker 已經結束也不能重新開始。
+            badgeTapCount == 1 && !stopping -> startBotWithCountdown()
+        }
+    }
+
     private fun showBadge() {
         if (badge != null) return
         val wm = getSystemService(WindowManager::class.java)
@@ -217,7 +255,7 @@ class CoinService : AccessibilityService(), Phone {
             setPadding(24, 6, 24, 6)
             maxLines = 1
             text = STOPPED
-            setOnClickListener { if (running || countingDown) stopBot() else startBot() }
+            setOnClickListener { handleBadgeTap() }
         }
         // 放在最下面的手勢導覽列上，蝦皮的按鈕都不會在那裡，bot 也不會點到
         val params = WindowManager.LayoutParams(
@@ -238,6 +276,7 @@ class CoinService : AccessibilityService(), Phone {
     }
 
     private fun hideBadge() {
+        resetBadgeTaps()
         badge?.let { getSystemService(WindowManager::class.java).removeView(it) }
         badge = null
         badgeParams = null
@@ -295,7 +334,9 @@ class CoinService : AccessibilityService(), Phone {
         } catch (_: Exception) {
         }
         if (roots.isEmpty()) rootInActiveWindow?.takeIf { it.packageName == SHOPEE }?.let { roots.add(it) }
-        val snap = Snap.build(roots, foreground(), shopeeWindowClass)
+        val pkg = foreground()
+        if (pkg != SHOPEE || !screenOn() || locked()) throw AppInBackground()
+        val snap = Snap.build(roots, pkg, shopeeWindowClass)
         checkActive()
         return snap
     }
