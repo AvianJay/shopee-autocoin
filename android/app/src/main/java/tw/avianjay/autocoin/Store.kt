@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.util.Locale
 
 internal fun roomRecordDate(now: LocalDateTime): String =
     (if (now.toLocalTime() < LocalTime.of(3, 0)) now.toLocalDate().minusDays(1) else now.toLocalDate()).toString()
@@ -106,7 +107,7 @@ class Day(val date: String) {
     }
 
     companion object {
-        fun fromJson(o: JSONObject) = Day(o.getString("date")).apply {
+        fun fromJson(o: JSONObject, includeRooms: Boolean = true) = Day(o.getString("date")).apply {
             coinClaims = o.optInt("coinClaims"); coinTotal = o.optDouble("coinTotal", 0.0)
             coinLimitHit = o.optBoolean("coinLimitHit")
             wheelSpins = o.optInt("wheelSpins"); wheelTotal = o.optDouble("wheelTotal", 0.0)
@@ -126,7 +127,8 @@ class Day(val date: String) {
             pendingGainWatch = o.optDouble("pendingGainWatch", 0.0)
             pendingGainHint = o.optString("pendingGainHint")
             lastPanel = o.optLong("lastPanel"); finalPanel = o.optBoolean("finalPanel")
-            val rs = o.optJSONObject("rooms") ?: JSONObject()
+            if (!includeRooms) return@apply
+            val rs = o.optJSONObject("rooms") ?: return@apply
             for (k in rs.keys()) {
                 val r = rs.getJSONObject(k)
                 rooms[k] = RoomStat().apply {
@@ -144,14 +146,67 @@ internal fun nextDay(previous: Day, date: String) = Day(date).apply {
     pendingLastObserved = previous.pending
 }
 
-class Store(ctx: Context) {
+internal data class HomeSummarySections(
+    val date: String,
+    val liveCoins: String,
+    val wheel: String,
+    val watch: String,
+    val withdrawals: String,
+    val todayStart: String,
+    val todayGain: String,
+    val pending: String,
+) {
+    fun asLine() = listOf(date, liveCoins, wheel, watch, withdrawals, todayStart, todayGain, pending)
+        .joinToString("｜")
+}
+
+internal fun Day.homeSummary(): HomeSummarySections {
+    fun amount(value: Double) = "%.2f".format(Locale.ROOT, value)
+    return HomeSummarySections(
+        date,
+        "直播間蝦幣 $coinClaims 次 +${amount(coinTotal)}",
+        "轉盤 $wheelSpins 次 +${amount(wheelTotal)}",
+        "觀看任務 $watchMinutes 分鐘 +${amount(watchTotal)}",
+        "提領 $withdrawals/3 次 -${amount(withdrawn)}",
+        "今日起始 ${amount(pendingBaseline)}",
+        "今日增加 +${amount(coinTotal + wheelTotal + watchTotal)}",
+        "待提領 ${amount(pending)}",
+    )
+}
+
+private fun readDay(raw: String?, today: String, includeRooms: Boolean): Day {
+    if (raw == null) return Day(today)
+    val day = try {
+        Day.fromJson(JSONObject(raw), includeRooms)
+    } catch (_: Exception) {
+        if (includeRooms) AppLog.w("讀取統計失敗，從頭開始")
+        return Day(today)
+    }
+    return if (day.date == today) day else nextDay(day, today)
+}
+
+/** 唯讀：首頁只在統計或日期改變時解碼，不建立第二份可寫 Store 或遷移房間紀錄。 */
+internal class HomeStatsReader(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("state", Context.MODE_PRIVATE)
+    private var previous: String? = null
+    private var cached: HomeSummarySections? = null
+
+    fun read(today: String = LocalDate.now().toString()): HomeSummarySections {
+        val raw = prefs.getString("day", null)
+        cached?.let { if (it.date == today && raw == previous) return it }
+        previous = raw
+        return readDay(raw, today, includeRooms = false).homeSummary().also { cached = it }
+    }
+}
+
+class Store(ctx: Context, private val clock: () -> LocalDateTime = LocalDateTime::now) {
     private val prefs = ctx.getSharedPreferences("state", Context.MODE_PRIVATE)
     private val roomRecordPrefs = ctx.getSharedPreferences("room_coin_records", Context.MODE_PRIVATE)
-    private var current: Day = load()
-    private var roomRecordsDate = roomRecordPrefs.getString("date", roomRecordDate(LocalDateTime.now()))!!
+    private var current: Day = readDay(prefs.getString("day", null), today(), includeRooms = true)
+    private var roomRecordsDate = roomRecordPrefs.getString("date", roomRecordDate(clock()))!!
     private val roomRecords = loadRoomRecords()
 
-    private fun today() = LocalDate.now().toString()
+    private fun today() = clock().toLocalDate().toString()
 
     private fun loadRoomRecords(): HashMap<String, RoomCoinRecord> = synchronized(roomRecordPrefs) {
         val raw = roomRecordPrefs.getString("records", null)
@@ -199,7 +254,7 @@ class Store(ctx: Context) {
     }
 
     private fun ensureRoomRecordDate() {
-        val date = roomRecordDate(LocalDateTime.now())
+        val date = roomRecordDate(clock())
         if (roomRecordsDate != date) {
             roomRecords.clear()
             roomRecordsDate = date
@@ -327,28 +382,14 @@ class Store(ctx: Context) {
         saveRoomRecords(editor = editor)
     }
 
-    private fun load(): Day {
-        val raw = prefs.getString("day", null)
-        val day = try {
-            raw?.let { Day.fromJson(JSONObject(it)) }
-        } catch (e: Exception) {
-            AppLog.w("讀取統計失敗，從頭開始：$e")
-            null
-        }
-        return when {
-            day == null -> Day(today())
-            day.date == today() -> day
-            else -> nextDay(day, today())
-        }
-    }
-
     /** 換日時自動重來。 */
     @get:Synchronized
     val day: Day
         get() {
-            if (current.date != today()) {
-                AppLog.i("換日了：${summary()}")
-                current = nextDay(current, today())
+            val date = today()
+            if (current.date != date) {
+                AppLog.i("換日了：${current.homeSummary().asLine()}")
+                current = nextDay(current, date)
                 save()
             }
             return current
@@ -362,7 +403,11 @@ class Store(ctx: Context) {
     /** 記錄待領取蝦幣的正向變化；來源未知時一律歸入直播間蝦幣。 */
     @Synchronized
     fun observePending(value: Double, sourceHint: String = ""): Double {
-        val day = current
+        val day = this.day
+        if (!value.isFinite() || value < 0) return 0.0
+        if (day.pendingBaselineSet && day.pendingLastObserved == value && day.pendingGainHint.isEmpty()) {
+            return (value - day.pendingBaseline).coerceAtLeast(0.0)
+        }
         if (!day.pendingBaselineSet) {
             day.pendingBaselineSet = true
             day.pendingBaseline = value
@@ -385,14 +430,15 @@ class Store(ctx: Context) {
         return (value - day.pendingBaseline).coerceAtLeast(0.0)
     }
 
+    @Synchronized
     fun markPendingGainHint(source: String) {
-        current.pendingGainHint = source
+        day.pendingGainHint = source
         save()
     }
 
     @Synchronized
     fun recordWheelUnavailable(now: Long = System.currentTimeMillis()) {
-        val day = current
+        val day = this.day
         if (day.wheelRetryAfter > 0L && now >= day.wheelRetryAfter) {
             day.wheelUnavailableCount = 0
             day.wheelRetryAfter = 0L
@@ -412,18 +458,5 @@ class Store(ctx: Context) {
     private fun roundStoreAdd(a: Double, b: Double): Double =
         ((a + b) * 100).roundToInt() / 100.0
 
-    fun summary(): String {
-        val d = current
-        val todayGain = d.coinTotal + d.wheelTotal + d.watchTotal
-        return "${d.date}｜直播間蝦幣 ${d.coinClaims} 次 +%.2f｜轉盤 ${d.wheelSpins} 次 +%.2f｜觀看任務 ${d.watchMinutes} 分鐘 +%.2f｜提領 ${d.withdrawals}/3 次 -%.2f｜今日起始 %.2f｜今日增加 +%.2f｜待提領 %.2f"
-            .format(
-                d.coinTotal,
-                d.wheelTotal,
-                d.watchTotal,
-                d.withdrawn,
-                d.pendingBaseline,
-                todayGain,
-                d.pending,
-            )
-    }
+    fun summary(): String = day.homeSummary().asLine()
 }

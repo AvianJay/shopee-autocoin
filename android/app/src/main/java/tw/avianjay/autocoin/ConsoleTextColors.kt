@@ -19,13 +19,13 @@ internal object ConsoleTextColors {
     val scanSummary = Color.parseColor("#0072E3") // rgb(0, 114, 227)
 
     // 「待提領 XX.XX」及觀看任務進度「XX/90」。
-    val pendingBalance = Color.parseColor("#00db00") // rgb(0, 219, 0)
+    val pendingBalance = Color.parseColor("#00DB00") // rgb(0, 219, 0)
 
     // 「轉盤成功」與「今天還能轉 N 次」，以及「轉盤完成」與「冷卻 N 分鐘」。
     val wheelStatus = Color.parseColor("#02C874") // rgb(2, 200, 116)
 
     // 「轉盤限粉絲」。
-    val wheelFollowRequired = Color.parseColor("#ffd306") // rgb(255, 211, 6)
+    val wheelFollowRequired = Color.parseColor("#FFD306") // rgb(255, 211, 6)
 
     // 「轉盤今天的次數用完了」及「沒有可領蝦幣目標」。
     val attentionWarning = Color.parseColor("#F75000") // rgb(247, 80, 0)
@@ -34,7 +34,7 @@ internal object ConsoleTextColors {
     val wheelNoResult = Color.parseColor("#F75000") // rgb(247, 80, 0)
 
     // 「開始」訊息。
-    val startMessage = Color.parseColor("#00aeae") // rgb(0, 174, 174)
+    val startMessage = Color.parseColor("#00AEAE") // rgb(0, 174, 174)
 
     // 「已停止」訊息。
     val stoppedMessage = Color.parseColor("#CE0000") // rgb(206, 0, 0)

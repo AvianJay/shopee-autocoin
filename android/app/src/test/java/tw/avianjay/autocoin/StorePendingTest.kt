@@ -2,6 +2,7 @@ package tw.avianjay.autocoin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -107,6 +108,53 @@ class StorePendingTest {
         assertEquals(7.25, next.pendingLastObserved, 0.001)
         assertFalse(next.pendingBaselineSet)
         assertEquals(0, next.coinClaims)
+    }
+
+    @Test
+    fun midnightObservationAndThreeAmRolloverUseDifferentBoundariesWithoutRestart() {
+        var now = LocalDateTime.of(2026, 12, 31, 23, 59)
+        val app = RuntimeEnvironment.getApplication()
+        val active = Store(app) { now }
+        active.observePending(5.0)
+        active.recordRoomClaim(setOf("主播"), 1.2, "主播")
+        active.day.coinClaims = 1
+        active.markPendingGainHint("wheel")
+        now = now.plusMinutes(1)
+        active.observePending(5.2)
+        assertEquals("2027-01-01", active.day.date)
+        assertEquals(5.2, active.day.pendingBaseline, 0.001)
+        assertEquals(0.0, active.day.pendingGainWheel, 0.001)
+        assertEquals(0, active.day.coinClaims)
+        assertEquals(1, active.roomVisitClaims("主播"))
+        now = now.plusHours(3)
+        assertEquals(0, active.roomVisitClaims("主播"))
+        assertEquals(0, active.roomTotalClaims("主播"))
+        assertEquals(5.2, Store(app) { now }.day.pending, 0.001)
+    }
+
+    @Test
+    fun homeSummaryReusesUnchangedStatsAndReflectsWorkerWritesAndMidnight() {
+        val app = RuntimeEnvironment.getApplication()
+        val reader = HomeStatsReader(app)
+        store.day.coinClaims = 1
+        store.observePending(2.5)
+        val first = reader.read()
+        repeat(100) { assertSame(first, reader.read()) }
+        store.observePending(3.75)
+        assertEquals("待提領 3.75", reader.read().pending)
+        val next = reader.read(LocalDate.now().plusDays(1).toString())
+        assertEquals("待提領 3.75", next.pending)
+        assertEquals("直播間蝦幣 0 次 +0.00", next.liveCoins)
+        assertEquals("今日起始 0.00", next.todayStart)
+        assertEquals(1, Store(app).day.coinClaims)
+    }
+
+    @Test
+    fun invalidBalancesCannotCorruptPersistedState() {
+        store.observePending(3.75)
+        listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY).forEach { store.observePending(it) }
+        assertEquals(3.75, store.day.pending, 0.001)
+        assertEquals(3.75, Store(RuntimeEnvironment.getApplication()).day.pending, 0.001)
     }
 
     @Test

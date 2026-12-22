@@ -5,5 +5,8 @@
 -->
 <resources>
     <string name="app_name">畫面輔助</string>
+    <string name="version_info">版本：%1$s\nCommit：%2$s</string>
+    <string name="badge_countdown">蝦幣 ▶ 取消開始(%1$ds)</string>
+    <string name="badge_status">蝦幣 ▶ %1$s</string>
     <string name="service_description">協助讀取畫面上的文字與按鈕位置，方便操作時快速找到需要的項目。</string>
 </resources>

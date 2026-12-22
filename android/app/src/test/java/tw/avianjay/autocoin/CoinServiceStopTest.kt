@@ -103,6 +103,63 @@ class CoinServiceStopTest {
     }
 
     @Test
+    fun doubleTapAfterStoppingCannotRestartEvenWhenWorkerHasAlreadyExited() {
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
+        val badge = checkNotNull(ReflectionHelpers.getField<TextView>(service, "badge"))
+        service.startBot()
+        val thread = waitForQueuedLaunch()
+        assertTrue(badge.performClick())
+        thread.join(5000)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idle()
+        assertNull(worker())
+        main.idleFor(400, TimeUnit.MILLISECONDS)
+        assertTrue(badge.performClick())
+        assertFalse(service.countingDown)
+        main.idleFor(4, TimeUnit.SECONDS)
+        assertNull(worker())
+        assertNull(shadowOf(service as AccessibilityService).nextStartedActivity)
+
+        // 連點視窗過後的單點仍能正常開始倒數。
+        assertTrue(badge.performClick())
+        assertTrue(service.countingDown)
+    }
+
+    @Test
+    fun tripleTapDuringShutdownStillHidesAndLeavesNoDelayedStart() {
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
+        val badge = checkNotNull(ReflectionHelpers.getField<TextView>(service, "badge"))
+        service.startBot()
+        val thread = waitForQueuedLaunch()
+        assertTrue(badge.performClick())
+        assertTrue(service.stopping)
+        repeat(2) {
+            assertTrue(badge.isEnabled)
+            assertTrue(badge.performClick())
+            assertFalse(service.countingDown)
+        }
+        thread.join(5000)
+        shadowOf(Looper.getMainLooper()).idleFor(4, TimeUnit.SECONDS)
+        assertNull(worker())
+        assertFalse(Settings(service).badgeVisible)
+        assertEquals(View.INVISIBLE, badge.visibility)
+        assertFalse(badge.isEnabled)
+        assertNull(shadowOf(service as AccessibilityService).nextStartedActivity)
+    }
+
+    @Test
+    fun cancelledCountdownCannotRunEvenIfAStaleCallbackIsDelivered() {
+        service.startBotWithCountdown()
+        val stale = checkNotNull(ReflectionHelpers.getField<Runnable>(service, "startCountdownTask"))
+        service.stopBot()
+        shadowOf(Looper.getMainLooper()).idleFor(4, TimeUnit.SECONDS)
+        stale.run()
+        assertNull(worker())
+        assertFalse(service.countingDown)
+        assertEquals("已停止", service.statusText)
+    }
+
+    @Test
     fun badgeStartsBotAfterThreeSecondCountdown() {
         ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
         val badge = checkNotNull(ReflectionHelpers.getField<TextView>(service, "badge"))
@@ -148,7 +205,7 @@ class CoinServiceStopTest {
 
     @Test
     fun appStartButtonCanCancelTheCountdown() {
-        ReflectionHelpers.setStaticField(CoinService::class.java, "instance", service)
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
 
@@ -258,7 +315,7 @@ class CoinServiceStopTest {
 
     @Test
     fun clickingAStopButtonBeforeItsNextRefreshCannotRestartTheBot() {
-        ReflectionHelpers.setStaticField(CoinService::class.java, "instance", service)
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         service.startBot()
