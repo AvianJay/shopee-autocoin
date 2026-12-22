@@ -1,5 +1,33 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+// 由 Gradle 統一下載測試用的 Android API，避免測試跑到一半才去 Maven 取下一個 SDK。
+// 版本對應 Robolectric 4.18.1 的 DefaultSdkProvider 與 @Config；升級時需一起更新。
+val sdkIndex = layout.buildDirectory.file("robolectric/robolectric-deps.properties")
+val prepareTestSdks = tasks.register("prepareTestSdks") {
+    val sdks = listOf(
+        "11-robolectric-6757853-i7",       // API 30
+        "14-robolectric-10818077-i7",      // API 34
+        "16-robolectric-13921718-2-i7",    // API 36
+        "17-robolectric-16653203-i7",      // API 37
+    )
+    // 各自解析，否則同一 artifact 的不同版本會被 Gradle 合併。
+    for (sdk in sdks) {
+        val jar = dependencies.create("org.robolectric:android-all-instrumented:$sdk@jar")
+        inputs.files(configurations.detachedConfiguration(jar))
+    }
+    outputs.file(sdkIndex)
+    doLast {
+        val index = Properties()
+        for (jar in inputs.files) {
+            val version = jar.nameWithoutExtension.removePrefix("android-all-instrumented-")
+            index.setProperty("org.robolectric:android-all-instrumented:$version", jar.absolutePath)
+        }
+        outputs.files.singleFile.outputStream().use { index.store(it, null) }
+    }
 }
 
 android {
@@ -54,6 +82,8 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            it.dependsOn(prepareTestSdks)
+            it.systemProperty("robolectric-deps.properties", sdkIndex.get().asFile.absolutePath)
             // Robolectric 在 JDK 21 需要存取這些 JDK 內部 API。
             it.jvmArgs(
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
@@ -72,5 +102,5 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }

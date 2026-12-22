@@ -176,3 +176,11 @@
 - **涉及檔案**：`android/app/src/main/java/tw/avianjay/autocoin/ConsoleTextColors.kt`、`android/app/src/main/java/tw/avianjay/autocoin/MainActivity.kt`
 - **變更說明**：新增 console 文字顏色設定檔，集中管理成功領取、前景警告及進出房訊息顏色；console 渲染器改由此設定讀取，便於後續調整。
 - **驗證結果**：`ConsoleColorTest` 與 `:app:assembleDebug` 通過。
+
+## 2026-12-22 16:02:24 — PR #7 合併前修正與驗證
+
+- **首頁與紀錄**（`AppLog.kt`、`Console.kt`、`MainActivity.kt`、`Store.kt`）：記錄讀取與上色移至背景，每次載入 120 筆，往下捲才接續載入；查閱舊訊息時不插入新行。統計沒有變動時重用上一份摘要。修正寫入中斷後新 JSON 緊接在壞行後面的問題；整理時逐行寫入同目錄的暫存檔，再原子替換。
+- **懸浮條**（`CoinService.kt`）：第一下可立即停止，第二下不重啟，停止中仍可接收第三下並隱藏。已補測倒數取消後的舊回呼、工作執行緒剛退出以及尚未退出時的連點；釐清上方三連點待查項目。
+- **選房與記帳**（`Bot.kt`、`Store.kt`、`Screens.kt`、`Ui.kt`）：批次寫入本次掃描的最高額，前三名與實際選擇共用同一份結果，修正房名含 `%` 時的格式錯誤。卡片重用、房間切換、只有 Toast 的領取上限及未確認的領取不再沿用舊畫面重試。聊天文字不參與按鈕和餘額判讀。觀看任務需確認待提領增加才記帳，提領送出前先保存狀態，結果不明時當天不再自動送出。
+- **建置**（`.github/workflows/nightly.yml`、`android/app/build.gradle.kts`、`README.md`）：沿用每月 1 日台灣時間 00:00、push 到 `main` 和手動觸發，直接指定 `Asia/Taipei`，不再啟動月末檢查工作。由 Gradle 預先解析 Robolectric SDK；簽署前先跑測試與 Lint，驗證 APK 簽章後只替換同名附件。
+- **本機驗證**：原 PR 59 項測試中有 3 項失敗（截斷紀錄、顏色、縮排）；修正後 93 項全過。新增合成畫面重播與 API 30、34、36、37 小螢幕版面測試。已有依賴快取下，離線乾淨建置 Debug 與未簽署 Release 成功，Lint 無錯誤，`actionlint` 通過。未操作真機或實際帳號。

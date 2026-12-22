@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [36])
 class ConsoleLayoutTest {
     @Test
-    @Config(sdk = [34, 36])
+    @Config(sdk = [30, 34, 36, 37])
     fun compactScreenKeepsBothControlsAndConsoleUsable() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         try {
