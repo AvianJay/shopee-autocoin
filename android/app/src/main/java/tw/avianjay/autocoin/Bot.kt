@@ -568,6 +568,7 @@ class Bot(
             lastWheel = r.wheel
             val verdict = checkMessages(s)
             if (verdict == "room_done" || (verdict == "daily_limit" && purpose == "coins")) return verdict to key
+            if (purpose == "coins" && day.coinLimitHit) return "daily_limit" to key
             if (r.key.isBlank()) {
                 if (unidentifiedSince == 0L) unidentifiedSince = phone.elapsedMs()
                 if (phone.elapsedMs() - unidentifiedSince > 30_000L) return "lost" to key
@@ -740,6 +741,7 @@ class Bot(
                 day.coinTotal,
             ),
         )
+        if (day.coinLimitHit) return "daily_limit"
         pendingAmount(snapshot())?.let { store.observePending(it, "live") }
         // 成功提示出來時按鈕常常還停在「領取」；等它換掉再走，免得又按一次
         //（那個位置按下去會打開任務獎勵面板）

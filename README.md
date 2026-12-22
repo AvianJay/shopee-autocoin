@@ -36,6 +36,8 @@
 
 ## 電腦版
 
+建議使用 Python 3.11 以上。`status` 和 `--help` 只需 Python 標準函式庫，不會連線到裝置或建立紀錄檔。
+
 ```powershell
 cd D:\proj\shopee-autocoin
 python -m venv .venv
@@ -49,11 +51,21 @@ python -m venv .venv
 .venv\Scripts\python -m autocoin panel          # 開一次任務面板（領觀看任務、視情況提領）
 ```
 
-- 裝置序號和 adb port 的預設值在 `autocoin/config.py`，也可以用 `--serial`、`--adb-port` 指定。程式固定連 5037，不受 `ANDROID_ADB_SERVER_PORT` 影響。
+- 裝置序號和 adb port 的預設值在 `autocoin/config.py`，也可以用 `--serial`、`--adb-port` 指定。預設連 5037，不受 `ANDROID_ADB_SERVER_PORT` 影響。
+- `run --hours` 只接受正的有限時數。到期後不再開面板、按鍵或提領；已送出的裝置請求可能仍需時間返回。如需收尾，請另行執行 `panel`。
+- 同一個專案目錄只允許一個 `run`、`scan` 或 `panel` 執行；仍可同時用 `status` 查詢。統計檔損壞時會停止並保留原檔，請先檢查日期與備份。
+- `run` 啟動時可以從桌面開一次蝦皮。之後鎖屏、切到桌面或開啟其他 App 都會暫停；解鎖並切回蝦皮才繼續。執行 `scan`、`panel` 前請先把蝦皮切到前景。
+- **電腦版預設會自動提領**，可加 `--no-withdraw` 關閉。讀不到即時餘額時不會送出；送出後若結果不明，當天不再自動提領，請手動確認。
 - 紀錄檔在 `logs/autocoin.log`，當天統計在 `state.json`。
 - 遇到沒看過的畫面，截圖和 UI 樹會存在 `logs/captures/`。
-- 執行中手機會被操作，**不要同時用手機**。
+- 執行中手機會被操作，**不要同時用手機**。畫面紀錄可能包含個人資料，分享前請先遮蔽。
 - 建議開啟「充電時保持螢幕常亮」，避免鎖屏中斷。
+
+執行電腦版回歸測試（使用合成畫面和暫存統計檔，不操作手機）：
+
+```powershell
+.venv\Scripts\python -m unittest discover -s tests
+```
 
 ## 手機版（畫面輔助）
 
@@ -73,6 +85,7 @@ adb -P 5037 install -r app\build\outputs\apk\debug\app-debug.apk
    - 點畫面最下面的小黑條「蝦幣 ■ 已停止」。
 3. 兩種方式都先倒數 3 秒，再點一次可取消。要用手機時，點小黑條或在 App 裡按「停止」。
    - 按「停止」後會取消後續操作，必須再次按「開始」才會執行。
+   - 若系統拒絕或取消手勢、逾時未回覆，程式會停止。請先檢查手機畫面再重新啟動。
    - **連點小黑條 3 下**（相鄰點擊間隔不超過 600 毫秒）會立即停止並隱藏。到 App 按「顯示懸浮條」即可恢復顯示。
    - 回到桌面、切到其他 App 或打開系統選單時會暫停，不會自動切回蝦皮；手動切回蝦皮後才繼續。
 4. 「自動提領」**預設關閉**。開啟後仍須讀到當下的可用餘額；若送出後程式中斷或無法確認扣款，當天不再自動送出，請到蝦皮手動確認。

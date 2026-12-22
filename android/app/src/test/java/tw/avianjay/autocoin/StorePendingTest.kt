@@ -29,6 +29,28 @@ class StorePendingTest {
     }
 
     @Test
+    fun localDailyLimitsApplyToOldRecordsEvenBeforeAPlatformWarning() {
+        val today = LocalDate.now().toString()
+        val restored = Day.fromJson(JSONObject().put("date", today).put("coinClaims", 100).put("wheelSpins", 10))
+        assertTrue(restored.coinLimitHit)
+        assertTrue(restored.wheelDone)
+        assertFalse(restored.canTryWheel(Long.MAX_VALUE))
+        val tomorrow = nextDay(restored, LocalDate.now().plusDays(1).toString())
+        assertFalse(tomorrow.coinLimitHit)
+        assertTrue(tomorrow.canTryWheel(Long.MAX_VALUE))
+    }
+
+    @Test
+    fun corruptStatsMustNotSilentlyAuthorizeAnotherWithdrawal() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("state", android.content.Context.MODE_PRIVATE)
+            .edit().putString("day", "{\"date\":").commit()
+        val restored = Store(app)
+        assertTrue(restored.day.withdrawalPending)
+        assertTrue("今日暫停自動提領" in HomeStatsReader(app).read().withdrawals)
+    }
+
+    @Test
     fun roomClaimRecordUsesRoomAndMaximumAndResetsCountWhenMaximumChanges() {
         store.recordRoomClaim(setOf("主播"), 6.0)
         store.day.coinTotal = 1.25

@@ -57,9 +57,11 @@ class Day(val date: String) {
     var coinClaims = 0
     var coinTotal = 0.0
     var coinLimitHit = false
+        get() = field || coinClaims >= 100
     var wheelSpins = 0
     var wheelTotal = 0.0
     var wheelDone = false
+        get() = field || wheelSpins >= 10
     var wheelUnavailableCount = 0
     var wheelRetryAfter = 0L
     var wheelCooldownUntil = 0L
@@ -183,8 +185,8 @@ private fun readDay(raw: String?, today: String, includeRooms: Boolean): Day {
     val day = try {
         Day.fromJson(JSONObject(raw), includeRooms)
     } catch (_: Exception) {
-        if (includeRooms) AppLog.w("讀取統計失敗，從頭開始")
-        return Day(today)
+        if (includeRooms) AppLog.w("無法確認今日統計，今日暫停自動提領")
+        return Day(today).apply { withdrawalPending = true }
     }
     return if (day.date == today) day else nextDay(day, today)
 }
